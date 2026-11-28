@@ -339,6 +339,11 @@ internal fun VoiceCapsuleService.swap(content: View, onSwapped: (() -> Unit)? = 
     // 录音 / 整理中是「出票」：纸底边有印字头，录音时纸一点点变长
     val printing = shown == CapsuleShown.RECORDING || shown == CapsuleShown.PROCESSING
     fun place() {
+        // 录音 / 整理中：外壳宽度固定；其余面板（确认卡 / 回答等）各自有固定的卡片宽度
+        (s.layoutParams as? LinearLayout.LayoutParams)?.let {
+            val w = if (printing) dp(PRINT_PANEL_DP) else LinearLayout.LayoutParams.WRAP_CONTENT
+            if (it.width != w) { it.width = w; s.layoutParams = it }
+        }
         val wasPrinting = s.tag == PRINTING_TAG
         s.tag = if (printing) PRINTING_TAG else null
         val view = if (printing) printSheet(content, feed = shown == CapsuleShown.RECORDING, first = !wasPrinting) else content
@@ -363,7 +368,8 @@ internal fun VoiceCapsuleService.swap(content: View, onSwapped: (() -> Unit)? = 
 
 internal fun VoiceCapsuleService.addSmall(view: View, delayMs: Long = 0L, animate: Boolean = true) {
     val col = ensureColumn()
-    col.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+    // 小条宽度固定（文字长了自己换行 / 省略），不随内容忽宽忽窄
+    col.addView(view, LinearLayout.LayoutParams(dp(PRINT_PANEL_DP), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         if (col.childCount > 0) topMargin = dp(8)
     })
     if (animate) slideIn(view, delayMs)

@@ -429,12 +429,12 @@ internal fun VoiceCapsuleService.renderPending(note: String?) {
                 else (if (whenText.isNotEmpty()) "$whenText · " else "") + draft.text.trim().take(60),
                 15f,
             ).apply {
-                maxWidth = dp(230)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        box.addView(row, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(row, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         val line = View(this).apply {
             setBackgroundColor(CAPSULE_ACCENT)
             alpha = 0.75f
@@ -613,7 +613,6 @@ internal fun VoiceCapsuleService.showMessage(message: String, error: Boolean, du
 internal fun VoiceCapsuleService.setProcessingText(text: String) {
     if (shown != CapsuleShown.PROCESSING) return
     val tv = processingText ?: return
-    tv.maxWidth = dp(250)
     tv.maxLines = 8
     tv.text = text
     recenter()
