@@ -28,8 +28,6 @@ import kotlinx.coroutines.cancel
 /** 面板共同的水平中心线，离 restingY（录音胶囊顶边）的距离：录音胶囊高 56dp，所以是 28 */
 private const val CENTER_OFFSET_DP = 28
 
-/** 录音时悬浮窗的固定宽度：录音面板里除波形外约 190dp，加上波形最宽的 [WAVE_MAX_DP] */
-private const val RECORD_WINDOW_DP = 216 + WAVE_MAX_DP + 6
 
 
 internal fun VoiceCapsuleService.newTransition() = LayoutTransition().apply {
@@ -97,8 +95,7 @@ internal fun VoiceCapsuleService.recenter() {
     val y = (restingY + dp(CENTER_OFFSET_DP) - h.measuredHeight / 2).coerceAtLeast(dp(24))
     panelY = y
     p.y = y
-    // 录音时窗口一次性开到最宽：波形变宽只是窗口里的视图在长，不用每帧都让系统重排整个悬浮窗，才顺滑
-    p.width = if (shown == CapsuleShown.RECORDING) dp(RECORD_WINDOW_DP).coerceAtMost(dm.widthPixels) else WindowManager.LayoutParams.WRAP_CONTENT
+    p.width = WindowManager.LayoutParams.WRAP_CONTENT
     updateWindow()
 }
 

@@ -16,7 +16,7 @@ import android.widget.LinearLayout
  * 出票：录音 / 整理的时候，面板还是那张回执纸，只是纸底边多了一道橙色的「印字头」一直在打印，
  * 纸随录音一点点往下长；整理时文字一行行打出来。说完、整理完，这张票就是后面的确认卡片 / 回答。
  */
-internal const val PRINT_FEED_DP = 12
+internal const val PRINT_FEED_DP = 28
 
 /** 外壳现在是不是在「出票」（录音 / 整理中） */
 internal const val PRINTING_TAG = "printing"
@@ -128,7 +128,7 @@ internal fun VoiceCapsuleService.printSheet(content: View, feed: Boolean, first:
     val sheet = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         addView(content)
-        addView(spacer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, if (feed) 0 else dp(PRINT_FEED_DP)))
+        addView(spacer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, if (feed) 0 else dp(8)))
     }
     val head = PrintHead(CAPSULE_ACCENT, resources.displayMetrics.density, sheet)
     sheet.foreground = head
@@ -138,8 +138,8 @@ internal fun VoiceCapsuleService.printSheet(content: View, feed: Boolean, first:
     })
     if (feed) {
         val a = ValueAnimator.ofInt(0, dp(PRINT_FEED_DP)).apply {
-            duration = 3800
-            interpolator = LinearInterpolator()
+            duration = 9000
+            interpolator = android.view.animation.DecelerateInterpolator(1.2f)
             addUpdateListener {
                 spacer.layoutParams = spacer.layoutParams.apply { height = it.animatedValue as Int }
             }

@@ -28,10 +28,8 @@ internal const val CAPSULE_ACCENT = 0xFFE8794A.toInt()
 internal const val CAPSULE_ON_ACCENT = 0xFF24150C.toInt()
 
 /** 录音声波最宽多少 dp */
-internal const val WAVE_MAX_DP = 132
+internal const val WAVE_MAX_DP = 84
 
-/** 波形从最窄长到最宽用的时间，之后宽度固定 */
-private const val GROW_MS = 8000L
 
 
 /** 小纸条：保存结果 / 提示 / 倒计时用的一小条回执（底边是撕口的锯齿，所以底部多留一点空） */
@@ -166,7 +164,7 @@ internal class Square(context: Context) : View(context) {
 }
 
 /**
- * 声波：一排竖条，靠右（停止键一侧）对齐，随录音时间慢慢向左变长，约 [GROW_MS] 后固定。
+ * 声波：一排竖条，靠右（停止键一侧）对齐，宽度固定（录音越久，变长的是下面的纸，不是这一条）。
  * 竖条位置固定、只有高度在动：音量先做「起得快、落得慢」的平滑，每根有自己的起伏相位、中间的更高，
  * 每一帧按真实帧间隔让高度指数式靠近目标；变长时左边新出现的竖条是渐显的。
  * 宽度只是视图在窗口里长大（窗口是预先开到最宽的），不触发系统重排悬浮窗。
@@ -184,7 +182,7 @@ internal class WaveView(context: Context, color: Int, maxDp: Int = WAVE_MAX_DP) 
     private val maxBars = (maxW / slot).toInt() + 2
     private val heights = FloatArray(maxBars)
     private val phases = FloatArray(maxBars) { i -> ((i * 37) % 11) * 0.57f }
-    private var desiredW = minW
+    private var desiredW = maxW
     private var live = 0f
     private var clock = 0f
     private var lastNow = 0L
@@ -193,14 +191,6 @@ internal class WaveView(context: Context, color: Int, maxDp: Int = WAVE_MAX_DP) 
         val now = SystemClock.uptimeMillis()
         val dt = (if (lastNow == 0L) 16L else (now - lastNow).coerceIn(1L, 50L)) / 1000f
         lastNow = now
-
-        // 变长：正弦缓出，开头快一点、接近上限时慢慢收住
-        val f = (elapsedMs.toFloat() / GROW_MS).coerceIn(0f, 1f)
-        val w = minW + (maxW - minW) * sin(f * (PI / 2)).toFloat()
-        if (abs(w - desiredW) >= 0.5f) {
-            desiredW = w
-            requestLayout()
-        }
 
         val tau = if (level > live) 0.05f else 0.28f
         live += (level.coerceIn(0f, 1f) - live) * (1f - exp(-dt / tau))
