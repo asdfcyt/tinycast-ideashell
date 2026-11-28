@@ -346,7 +346,6 @@ internal fun VoiceCapsuleService.swap(content: View, onSwapped: (() -> Unit)? = 
         s.tag = if (printing) PRINTING_TAG else null
         val view = if (printing) printSheet(content, feed = shown == CapsuleShown.RECORDING, first = !wasPrinting) else content
         s.addView(view)
-        if (printing) addPrintHead(s)
         if (old != null) {
             view.alpha = 0f
             view.animate().alpha(1f).setDuration(200).setStartDelay(60).start()

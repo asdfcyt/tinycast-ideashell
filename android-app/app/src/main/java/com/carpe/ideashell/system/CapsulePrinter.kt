@@ -7,11 +7,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
-import android.view.Gravity
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 
 /**
@@ -23,46 +21,51 @@ internal const val PRINT_FEED_DP = 12
 /** 外壳现在是不是在「出票」（录音 / 整理中） */
 internal const val PRINTING_TAG = "printing"
 
-/** 纸底边（锯齿上面）的印字头：一道橙色细线，一团亮光在上面来回扫 */
-internal class PrintHead(context: Context, private val accent: Int) : View(context) {
-    private val density = resources.displayMetrics.density
+/** 纸底边（锯齿上面）的印字头：一道橙色细线，一团亮光在上面来回扫。画在出票面板的前景上，不参与测量（不会撑宽面板） */
+internal class PrintHead(private val accent: Int, private val density: Float, private val host: View) : android.graphics.drawable.Drawable() {
     private val glow = Paint()
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
     private val blob = Paint(Paint.ANTI_ALIAS_FLAG)
     private var t = 0f
+    private val heightPx = 10 * density
     private val sweep = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 1100
         repeatMode = ValueAnimator.REVERSE
         repeatCount = ValueAnimator.INFINITE
         interpolator = AccelerateDecelerateInterpolator()
-        addUpdateListener { t = it.animatedValue as Float; invalidate() }
+        addUpdateListener { t = it.animatedValue as Float; host.invalidate() }
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        glow.shader = LinearGradient(0f, 0f, 0f, h - 2 * density, 0x00000000 or (accent and 0x00FFFFFF), (accent and 0x00FFFFFF) or 0x55000000, Shader.TileMode.CLAMP)
-    }
+    fun start() = sweep.start()
+    fun stop() = sweep.cancel()
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        sweep.start()
-    }
-
-    override fun onDetachedFromWindow() {
-        sweep.cancel()
-        super.onDetachedFromWindow()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val w = b.width().toFloat()
+        val bottom = b.bottom.toFloat()
+        val top = bottom - heightPx
         val lh = 2 * density
-        canvas.drawRect(0f, 0f, w, h - lh, glow)
-        canvas.drawRect(0f, h - lh, w, h, line)
+        glow.shader = LinearGradient(0f, top, 0f, bottom - lh, accent and 0x00FFFFFF, (accent and 0x00FFFFFF) or 0x55000000, Shader.TileMode.CLAMP)
+        canvas.drawRect(b.left.toFloat(), top, b.right.toFloat(), bottom - lh, glow)
+        canvas.drawRect(b.left.toFloat(), bottom - lh, b.right.toFloat(), bottom, line)
         // 亮光：一小段更亮的光带在线上来回扫
         val bw = 46 * density
-        val x = (w - bw) * t
+        val x = b.left + (w - bw) * t
         blob.shader = LinearGradient(x, 0f, x + bw, 0f, intArrayOf(0x00FFD9BF, 0xE6FFD9BF.toInt(), 0x00FFD9BF), null, Shader.TileMode.CLAMP)
-        canvas.drawRect(x, h - lh - 1.5f * density, x + bw, h, blob)
+        canvas.drawRect(x, bottom - lh - 1.5f * density, x + bw, bottom, blob)
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+}
+
+/** 垫在内容下面的「还没吐出来的纸」：只管高度，宽度跟着别的内容走（不能自己撑宽） */
+internal class FeedSpacer(context: Context) : View(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthMeasureSpec) else 0
+        setMeasuredDimension(w, MeasureSpec.getSize(heightMeasureSpec))
     }
 }
 
@@ -102,7 +105,8 @@ internal class PrintLines(context: Context, private val ink: Int) : View(context
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val h = if (shown == 0) 0f else shown * lineH + shown * gap
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), h.toInt())
+        // 宽度只跟着别的内容走：自己不撑宽（AT_MOST 时不能取最大值）
+        setMeasuredDimension(if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthMeasureSpec) else 0, h.toInt())
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -120,12 +124,18 @@ internal class PrintLines(context: Context, private val ink: Int) : View(context
  * [first]：刚开始出票，内容从上面滑进来；换内容只是往下走一小段。
  */
 internal fun VoiceCapsuleService.printSheet(content: View, feed: Boolean, first: Boolean): View {
-    val spacer = View(this)
+    val spacer = FeedSpacer(this)
     val sheet = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         addView(content)
-        addView(spacer, LinearLayout.LayoutParams(1, if (feed) 0 else dp(PRINT_FEED_DP)))
+        addView(spacer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, if (feed) 0 else dp(PRINT_FEED_DP)))
     }
+    val head = PrintHead(CAPSULE_ACCENT, resources.displayMetrics.density, sheet)
+    sheet.foreground = head
+    sheet.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) = head.start()
+        override fun onViewDetachedFromWindow(v: View) = head.stop()
+    })
     if (feed) {
         val a = ValueAnimator.ofInt(0, dp(PRINT_FEED_DP)).apply {
             duration = 3800
@@ -145,13 +155,4 @@ internal fun VoiceCapsuleService.printSheet(content: View, feed: Boolean, first:
     content.animate().translationY(0f).setDuration(if (first) 420 else 240)
         .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
     return sheet
-}
-
-internal fun VoiceCapsuleService.printHead(): PrintHead = PrintHead(this, CAPSULE_ACCENT)
-
-internal fun VoiceCapsuleService.addPrintHead(surface: FrameLayout) {
-    surface.addView(
-        printHead(),
-        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(10), Gravity.BOTTOM),
-    )
 }
