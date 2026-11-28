@@ -180,6 +180,74 @@ object DeviceControl {
         }
     }
 
+    // ───────────────────────── 撤销用：读当前值 / 还原 ─────────────────────────
+
+    private fun streamType(stream: String): Int? = when (stream) {
+        "media" -> AudioManager.STREAM_MUSIC
+        "ring" -> AudioManager.STREAM_RING
+        "alarm" -> AudioManager.STREAM_ALARM
+        "call" -> AudioManager.STREAM_VOICE_CALL
+        else -> null
+    }
+
+    fun dndFilter(context: Context): Int? =
+        runCatching { context.getSystemService(NotificationManager::class.java).currentInterruptionFilter }.getOrNull()?.takeIf { it > 0 }
+
+    fun restoreDnd(context: Context, filter: Int): String {
+        if (!dndAccessGranted(context)) return "没有「勿扰」权限，没法还原"
+        return try {
+            context.getSystemService(NotificationManager::class.java).setInterruptionFilter(filter)
+            if (filter == NotificationManager.INTERRUPTION_FILTER_ALL) DndResetWorker.cancel(context)
+            if (filter == NotificationManager.INTERRUPTION_FILTER_ALL) "勿扰已还原为关闭" else "勿扰已还原为之前的状态"
+        } catch (e: SecurityException) {
+            "没能还原勿扰（${e.message ?: "没有权限"}）"
+        }
+    }
+
+    fun ringerMode(context: Context): Int? = runCatching { context.getSystemService(AudioManager::class.java).ringerMode }.getOrNull()
+
+    fun restoreRinger(context: Context, mode: Int): String = try {
+        context.getSystemService(AudioManager::class.java).ringerMode = mode
+        "铃声模式已还原为" + when (mode) { AudioManager.RINGER_MODE_NORMAL -> "响铃"; AudioManager.RINGER_MODE_VIBRATE -> "震动"; else -> "静音" }
+    } catch (e: Exception) {
+        "没能还原铃声模式（${e.message ?: e.javaClass.simpleName}）"
+    }
+
+    fun volumeNow(context: Context, stream: String): Int? {
+        val type = streamType(stream) ?: return null
+        return runCatching { context.getSystemService(AudioManager::class.java).getStreamVolume(type) }.getOrNull()
+    }
+
+    fun restoreVolume(context: Context, stream: String, raw: Int): String {
+        val am = context.getSystemService(AudioManager::class.java) ?: return "没能还原音量"
+        val type = streamType(stream) ?: return "没能还原音量"
+        return try {
+            am.setStreamVolume(type, raw, AudioManager.FLAG_SHOW_UI)
+            val max = am.getStreamMaxVolume(type).coerceAtLeast(1)
+            "音量已还原到 ${(raw * 100.0 / max).roundToInt()}%"
+        } catch (e: SecurityException) {
+            "没能还原音量（${e.message ?: "没有权限"}）"
+        }
+    }
+
+    /** 当前亮度模式（0 手动 / 1 自动）和亮度值（0~255） */
+    fun brightnessNow(context: Context): Pair<Int, Int>? = runCatching {
+        val r = context.contentResolver
+        Settings.System.getInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE) to Settings.System.getInt(r, Settings.System.SCREEN_BRIGHTNESS)
+    }.getOrNull()
+
+    fun restoreBrightness(context: Context, mode: Int, value: Int): String {
+        if (!writeSettingsGranted(context)) return "没有「修改系统设置」权限，没法还原亮度"
+        return try {
+            val r = context.contentResolver
+            Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS, value.coerceIn(1, 255))
+            Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+            "亮度已还原" + if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) "为自动" else ""
+        } catch (e: Exception) {
+            "没能还原亮度（${e.message ?: e.javaClass.simpleName}）"
+        }
+    }
+
     // ───────────────────────── 打开应用 / 系统设置页 ─────────────────────────
 
     /** 按名字打开应用：名字完全一致的优先，其次包含这几个字的（取名字最短的那个） */

@@ -28,10 +28,14 @@ internal fun VoiceCapsuleService.editSummary(draft: CapsuleDraft): String {
 
 /** 跑一次语音助手回答；失败也返回一条能显示的文字，不抛异常。回答放进「最近对话」，下一句追问能接上 */
 internal suspend fun VoiceCapsuleService.answerOf(container: com.carpe.ideashell.AppContainer, question: String, raw: String): VoiceSearch.Result = try {
-    // 流式：回答边生成边显示在「正在整理」那个小胶囊里
-    val a = VoiceAgent.answer(container, question, VoiceSession.format(VoiceSession.recent().filter { it.raw != raw }), onPartial = { postPartial(it) })
+    // 流式：回答边生成边显示（单纯的回答是侧边卡片原地填充，夹着待办要确认时先显示在「正在整理」小胶囊里）
+    val a = VoiceAgent.answer(
+        container, question, VoiceSession.format(VoiceSession.recent().filter { it.raw != raw }),
+        onPartial = { postPartial(it) },
+        onProgress = { postProgress(it) },
+    )
     VoiceSession.attach(raw, "回答：" + a.text)
-    VoiceSearch.Result(a.text, a.hits, "", isAnswer = true)
+    VoiceSearch.Result(a.text, a.hits, "", isAnswer = true, actions = a.actions)
 } catch (e: kotlinx.coroutines.CancellationException) {
     throw e
 } catch (e: Exception) {

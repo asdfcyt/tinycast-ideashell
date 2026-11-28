@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.carpe.ideashell.data.assistant.DeviceControl
+import com.carpe.ideashell.data.voice.ActionUndo
+import kotlinx.coroutines.launch
 import com.carpe.ideashell.data.settings.SpeakEngine
 import com.carpe.ideashell.data.tts.SpeechOut
 import com.carpe.ideashell.data.tts.TencentTts
@@ -62,6 +64,8 @@ internal fun AssistantSection(env: SettingsEnv) {
     val container = env.container
     val memory by container.assistantMemory.state.collectAsStateWithLifecycle()
     val skills by container.assistantSkills.state.collectAsStateWithLifecycle()
+    val actions by container.actionLog.state.collectAsStateWithLifecycle()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     var held by remember { mutableStateOf(isAssistantHeld(context)) }
     var contactsOn by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) }
@@ -270,6 +274,31 @@ internal fun AssistantSection(env: SettingsEnv) {
             RowDivider()
             SettingsItem(icon = Icons.Filled.Close, title = "清空记忆", summary = "${memory.size} 条", onClick = { confirmClearMemory = true })
         }
+    }
+
+    if (actions.isNotEmpty()) Group("办过的事") {
+        val fmt = remember { java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm") }
+        actions.take(8).forEachIndexed { i, r ->
+            if (i > 0) RowDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                androidx.compose.foundation.layout.Column(Modifier.weight(1f).padding(vertical = 12.dp)) {
+                    Text(r.text, style = MaterialTheme.typography.bodyLarge, maxLines = 2)
+                    Text(
+                        java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(r.at), java.time.ZoneId.systemDefault()).format(fmt) + if (r.undone) " · 已撤销" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (r.undoable && !r.undone) {
+                    TextButton(onClick = { scope.launch { toast(context, ActionUndo.undo(container, r.id)) } }) { Text("撤销") }
+                }
+            }
+        }
+        RowDivider()
+        SettingsItem(icon = Icons.Filled.Close, title = "清空记录", summary = "", onClick = { container.actionLog.clear() })
     }
 
     when (speakDialog) {

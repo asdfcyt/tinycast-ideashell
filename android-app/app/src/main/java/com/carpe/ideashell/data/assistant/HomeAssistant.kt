@@ -90,9 +90,10 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
      * 同一类型的一次发出，快；场景 / 脚本 / 按钮 / 自动化不能按类型批量，只能给 entity_id。
      * [action]：on / off / toggle / open / close / stop / set / mode；set 的 [value]：灯亮度 0~100、空调温度、窗帘位置 0~100、风扇风速 0~100、播放器音量 0~100、加湿器湿度；mode 的 value 是空调模式。
      */
-    suspend fun control(entityIds: String?, domain: String?, area: String?, action: String, value: String?): String = guard {
+    suspend fun control(entityIds: String?, domain: String?, area: String?, action: String, value: String?, undo: MutableList<String>? = null): String = guard {
         val act = action.lowercase()
-        val all = states(maxAgeMs = CATALOG_MS)
+        // 要记撤销数据时，设备「之前」的状态必须是新的（目录缓存可能是十分钟前的）
+        val all = states(maxAgeMs = if (undo != null) FRESH_MS else CATALOG_MS)
         val byId = all.associateBy { it.id }
         val ids = tokensOf(entityIds).flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
         val d = domain?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "all" }
@@ -131,6 +132,7 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
                 continue
             }
             verb = call.label
+            if (undo != null && dom !in SINGLE_ONLY && act != "stop") undo += members.map { snap(it) }
             val changed = callService(
                 "/api/services/$dom/${call.service}",
                 JsonObject(call.data + ("entity_id" to kotlinx.serialization.json.JsonArray(members.map { JsonPrimitive(it.id) }))),
@@ -209,7 +211,7 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
      * 模式：away 离家 / home 回家 / sleep 睡觉。先在 HA 里找名字带对应词的场景 / 脚本，找到就触发（用户自己定义的最准）；
      * 没有时离家和睡觉按默认关掉开着的灯等，回家不擅自开任何东西。
      */
-    suspend fun mode(mode: String): String = guard {
+    suspend fun mode(mode: String, undo: MutableList<String>? = null): String = guard {
         val all = states(maxAgeMs = 5_000)
         val (label, words) = when (mode.trim().lowercase()) {
             "away" -> "离家模式" to listOf("离家", "出门", "外出", "离开", "away", "leave")
@@ -231,8 +233,10 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
         val domains = if (mode.trim().lowercase() == "away") listOf("light", "climate", "fan", "humidifier", "media_player") else listOf("light", "media_player")
         val done = mutableListOf<String>()
         for (dom in domains) {
-            val ids = all.filter { it.domain == dom && active(it) }.map { it.id }
+            val on = all.filter { it.domain == dom && active(it) }
+            val ids = on.map { it.id }
             if (ids.isEmpty()) continue
+            if (undo != null) undo += on.map { snap(it) }
             callService("/api/services/$dom/turn_off", JsonObject(mapOf("entity_id" to JsonArray(ids.map { JsonPrimitive(it) }))))
             done += "${LABELS[dom] ?: dom} ${ids.size} 个"
         }
@@ -270,6 +274,77 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
         val offline = all.filter { it.domain in CONTROL && it.domain !in SINGLE_ONLY && it.state == "unavailable" }
         if (offline.isNotEmpty()) out += "离线 ${offline.size} 个：" + offline.take(6).joinToString("、") { it.name } + if (offline.size > 6) "等" else ""
         if (out.isEmpty()) "一切正常：没有电量低、温湿度异常或离线的设备" else "发现 ${out.size} 项异常：\n" + out.take(12).joinToString("\n") { "· $it" }
+    }
+
+    // ───────────────────────── 撤销：记下控制前的状态，再还原 ─────────────────────────
+
+    /** 一台设备控制前的状态，存成一行 `entity_id|状态|数值`（数值：灯亮度 / 空调温度 / 窗帘位置 / 风速 / 音量 / 加湿器湿度，可空） */
+    private fun snap(e: Entity): String {
+        fun d(key: String) = (e.attrs[key] as? JsonPrimitive)?.doubleOrNull
+        val n: Double? = when (e.domain) {
+            "light" -> d("brightness")?.let { it * 100 / 255 }
+            "climate" -> d("temperature")
+            "cover" -> d("current_position")
+            "fan" -> d("percentage")
+            "media_player" -> d("volume_level")?.let { it * 100 }
+            "humidifier" -> d("humidity")
+            else -> null
+        }
+        return e.id + "|" + e.state + "|" + (n?.let { Math.round(it).toString() } ?: "")
+    }
+
+    private class Restore(val path: String, val data: Map<String, kotlinx.serialization.json.JsonElement>, val ids: MutableList<String>)
+
+    /** 把 [lines]（[snap] 记下的）里的设备还原成当时的样子 */
+    suspend fun restore(lines: List<String>): String = guard {
+        val groups = LinkedHashMap<String, Restore>()
+        val touched = LinkedHashSet<String>()
+        fun add(id: String, service: String, data: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap()) {
+            val path = "/api/services/${id.substringBefore('.')}/$service"
+            groups.getOrPut(path + JsonObject(data)) { Restore(path, data, mutableListOf()) }.ids += id
+            touched += id
+        }
+        for (line in lines) {
+            val p = line.split('|')
+            val id = p.getOrNull(0).orEmpty()
+            val state = p.getOrNull(1).orEmpty()
+            val num = p.getOrNull(2)?.toDoubleOrNull()
+            if (id.isBlank() || state in setOf("", "unavailable", "unknown")) continue
+            when (id.substringBefore('.')) {
+                "light" -> if (state == "off") add(id, "turn_off") else add(id, "turn_on", num?.let { mapOf("brightness_pct" to JsonPrimitive(it.toInt().coerceIn(1, 100))) } ?: emptyMap())
+                "climate" -> if (state == "off") add(id, "turn_off") else {
+                    add(id, "set_hvac_mode", mapOf("hvac_mode" to JsonPrimitive(state)))
+                    if (num != null) add(id, "set_temperature", mapOf("temperature" to JsonPrimitive(num)))
+                }
+                "cover" -> when {
+                    num != null -> add(id, "set_cover_position", mapOf("position" to JsonPrimitive(num.toInt().coerceIn(0, 100))))
+                    state == "open" || state == "opening" -> add(id, "open_cover")
+                    else -> add(id, "close_cover")
+                }
+                "fan" -> if (state == "off") add(id, "turn_off") else {
+                    add(id, "turn_on")
+                    if (num != null) add(id, "set_percentage", mapOf("percentage" to JsonPrimitive(num.toInt().coerceIn(0, 100))))
+                }
+                "media_player" -> {
+                    if (state == "off") add(id, "turn_off") else add(id, if (state == "playing") "media_play" else "turn_on")
+                    if (num != null) add(id, "volume_set", mapOf("volume_level" to JsonPrimitive(num.coerceIn(0.0, 100.0) / 100.0)))
+                }
+                "vacuum" -> add(id, if (state == "cleaning") "start" else "return_to_base")
+                "humidifier" -> if (state == "off") add(id, "turn_off") else {
+                    add(id, "turn_on")
+                    if (num != null) add(id, "set_humidity", mapOf("humidity" to JsonPrimitive(num.toInt().coerceIn(0, 100))))
+                }
+                "switch", "input_boolean" -> add(id, if (state == "off") "turn_off" else "turn_on")
+            }
+        }
+        if (groups.isEmpty()) return@guard "没有可以还原的设备"
+        for (g in groups.values) {
+            callService(g.path, JsonObject(g.data + ("entity_id" to JsonArray(g.ids.map { JsonPrimitive(it) }))))
+        }
+        dirty = true
+        val byId = runCatching { states(maxAgeMs = 0) }.getOrDefault(emptyList()).associateBy { it.id }
+        val names = touched.map { byId[it]?.name ?: it }
+        if (names.size <= 4) "已还原：" + names.joinToString("、") else "已还原 ${names.size} 个设备：" + names.take(4).joinToString("、") + "等"
     }
 
     private fun verbOf(groups: Map<String, List<Entity>>, e: Entity, act: String, value: String?, fallback: String): String =

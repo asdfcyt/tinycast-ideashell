@@ -20,13 +20,14 @@ object VoiceSearch {
     class Hit(val isNote: Boolean, val id: String, val title: String, val sub: String, val url: String? = null)
 
     /** [text] 是几行能直接看 / 放通知里的文字；[hits] 是可以点开的条目；[keyword] 用来跳到拾忆的搜索页看全部 */
-    class Result(val text: String, val hits: List<Hit>, val keyword: String, val isAnswer: Boolean = false)
+    class Result(val text: String, val hits: List<Hit>, val keyword: String, val isAnswer: Boolean = false, val actions: List<String> = emptyList())
 
     fun merge(list: List<Result>): Result = Result(
         text = list.joinToString("\n") { it.text },
         hits = list.flatMap { it.hits },
         keyword = list.firstOrNull { it.keyword.isNotBlank() }?.keyword.orEmpty(),
         isAnswer = list.any { it.isAnswer },
+        actions = list.flatMap { it.actions },
     )
 
     /** 待办查询（「今天还有什么没做」）的结果也做成可点开的条目 */

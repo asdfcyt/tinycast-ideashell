@@ -131,6 +131,9 @@ class AppContainer(context: Context) {
     val place = com.carpe.ideashell.data.assistant.PlaceContext(context.applicationContext, http)
     val assistantSkills = com.carpe.ideashell.data.assistant.AssistantSkills(context)
 
+    /** 助手办过的事（能撤销的带撤销数据） */
+    val actionLog = com.carpe.ideashell.data.assistant.ActionLog(context)
+
     /** 语音助手任务（定时 / 条件）：有变化就重排闹钟 */
     val assistantTasks = com.carpe.ideashell.data.assistant.AssistantTasks(context) {
         runCatching { com.carpe.ideashell.system.AssistantScheduler.reschedule(context.applicationContext) }

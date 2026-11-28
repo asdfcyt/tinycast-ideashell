@@ -100,13 +100,26 @@ class VoiceCapsuleService : Service() {
     internal var processingText: TextView? = null
     @Volatile
     private var pendingPartial: String? = null
-    private val partialRunnable = Runnable { pendingPartial?.let { setProcessingText(it) } }
+    private val partialRunnable = Runnable {
+        pendingPartial?.let { if (answerCard != null) updateAnswerStream(it) else setProcessingText(it) }
+    }
 
     /** 任意线程调用：把回答的最新文字交给界面（每 0.1 秒最多刷新一次） */
     internal fun postPartial(text: String) {
         pendingPartial = text
         if (!handler.hasCallbacks(partialRunnable)) handler.postDelayed(partialRunnable, 100)
     }
+
+    /** 任意线程调用：助手开始办某件事（「正在联网搜索…」），显示在卡片 / 小胶囊里 */
+    internal fun postProgress(text: String) {
+        handler.post { if (answerCard != null) updateAnswerProgress(text) else setProcessingText(text) }
+    }
+
+    /** 边生成边填充的回答卡片（没有就是 null）；见 CapsuleAnswerCard.kt */
+    internal var answerCard: AnswerCardViews? = null
+
+    /** 处理识别结果的那个协程（查询 / 回答 / 出草稿）：用户点放弃或关掉还在生成的卡片时取消它 */
+    internal var resultJob: kotlinx.coroutines.Job? = null
 
     internal var dotAnimator: ObjectAnimator? = null
 
@@ -492,7 +505,7 @@ class VoiceCapsuleService : Service() {
             }
             return
         }
-        scope.launch {
+        resultJob = scope.launch {
             val editor = (application as IdeashellApp).container.todoEditor
             // 「今天还有什么没做」：纯查询，不保存任何东西，直接把清单显示出来
             val queries = result.intents.filter { it.edit && it.op == TodoOp.QUERY }
@@ -506,10 +519,13 @@ class VoiceCapsuleService : Service() {
             for (s in searches) found += VoiceSearch.find((application as IdeashellApp).container, s)
             // 「我昨天做了哪些事」：让语音助手（大模型 + 查数据的工具）基于你自己的记录回答
             val answers = result.intents.filter { it.answer }
-            if (answers.isNotEmpty() && !headless) setProcessingText("正在思考…")
+            val rest = result.intents.filterNot { (it.edit && it.op == TodoOp.QUERY) || it.searchScope != null || it.answer }
+            if (answers.isNotEmpty() && !headless && !stopping) {
+                // 单纯的提问 / 指令：滑出一张回答卡片，文字边生成边填；夹着待办要确认的，先用小胶囊显示
+                if (rest.isEmpty()) beginAnswerCard() else setProcessingText("正在思考…")
+            }
             for (a in answers) found += answerOf((application as IdeashellApp).container, a.content, result.raw)
             val queryText = found.joinToString("\n") { it.text }
-            val rest = result.intents.filterNot { (it.edit && it.op == TodoOp.QUERY) || it.searchScope != null || it.answer }
             if (found.isNotEmpty() && rest.isEmpty()) {
                 if (stopping) return@launch
                 showResults(VoiceSearch.merge(found))
@@ -581,6 +597,7 @@ class VoiceCapsuleService : Service() {
         host = null
         column = null
         surface = null
+        answerCard = null
         if (armed) {
             resetToIdle()
             return

@@ -129,6 +129,7 @@ internal fun VoiceCapsuleService.renderProcessing() {
             pressable()
             setOnClickListener {
                 voice?.cancel()
+                resultJob?.cancel()
                 dismissWithSlide()
             }
         },
@@ -526,6 +527,7 @@ internal fun VoiceCapsuleService.showMessage(message: String, error: Boolean, du
     val col = ensureColumn()
     col.removeAllViews()
     surface = null
+    answerCard = null
     val box = smallPill()
     box.addView(label(message, 15f).apply {
         maxWidth = dp(260)

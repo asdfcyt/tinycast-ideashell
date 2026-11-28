@@ -31,7 +31,7 @@ internal object AssistantTools {
     /** 定时任务里不能用的：要有人在场（读屏幕 / 打开别的应用），或会让任务自己改任务 */
     val NOT_FOR_SCHEDULED = setOf(
         "read_screen", "dial", "navigate", "create_task", "task_control", "set_timer",
-        "open_app", "open_settings", "phone_action", "toggle_quick_setting", "save_skill", "delete_skill",
+        "open_app", "open_settings", "phone_action", "toggle_quick_setting", "save_skill", "delete_skill", "undo_action",
     )
 
     private fun JsonObject.arg(key: String): String? =
@@ -198,6 +198,15 @@ internal object AssistantTools {
             required = listOf("action"),
         ),
         VoiceAgent.tool(
+            "list_actions",
+            "列出你最近替用户办过的事（开关灯、勿扰、音量、建任务、记忆……，最近 10 条，哪些能撤销）。用户问「你刚才做了什么」「你都帮我办了什么」时用。",
+        ),
+        VoiceAgent.tool(
+            "undo_action",
+            "撤销你办过的一件事（把灯重新打开、关掉刚开的勿扰、删掉刚建的任务、音量调回去……）。用户说「撤销」「撤回刚才那个」「刚才那个不要了」「还原」时用：不填 id = 撤销最近一条能撤销的；要撤销更早的，先 list_actions 拿到 id。做完用一句话说撤销了什么。",
+            props = { putJsonObject("id") { put("type", "string"); put("description", "list_actions 里方括号中的 id，可不填") } },
+        ),
+        VoiceAgent.tool(
             "get_location",
             "获取用户此刻大致在哪（省市区 + 街道，不含经纬度）。用户问「我在哪」，或回答需要精确到街道的位置（附近、离我多远、从这里怎么走）时用；系统提示里已经有「用户大致位置」时，问天气 / 本地信息直接按那个城市处理，不必调它。失败会说明原因（没授权 / 定位没开 / 超时）。",
         ),
@@ -277,7 +286,147 @@ internal object AssistantTools {
 
     val names: Set<String> = defs.mapNotNull { (it["function"] as? JsonObject)?.get("name")?.let { n -> (n as? JsonPrimitive)?.contentOrNull } }.toSet()
 
-    suspend fun run(container: AppContainer, name: String, args: JsonObject): String = when (name) {
+    /** 会改变状态、要记进动作记录的工具 */
+    private val LOGGED = setOf(
+        "remember", "forget", "create_task", "task_control", "save_skill", "delete_skill",
+        "set_dnd", "set_ringer", "set_volume", "set_brightness", "flashlight",
+        "home_control", "home_mode", "set_alarm", "set_timer", "create_note",
+    )
+
+    /**
+     * 执行一个工具。会改变状态的办成之后记进 [AppContainer.actionLog]（能撤销的带上撤销数据）；
+     * [acts] 不为空时，把能撤销的那些记录 id 收进去，回答卡片上据此显示「撤销」。
+     */
+    suspend fun run(container: AppContainer, name: String, args: JsonObject, acts: MutableList<String>? = null): String {
+        when (name) {
+            "list_actions" -> return listActions(container)
+            "undo_action" -> {
+                val id = args.arg("id") ?: container.actionLog.latestUndoable()?.id ?: return "没有可以撤销的动作"
+                return ActionUndo.undo(container, id)
+            }
+        }
+        if (name !in LOGGED) return exec(container, name, args)
+        val ctx = container.appContext
+        val log = container.actionLog
+        fun rec(text: String, undoText: String = "", undo: List<String> = emptyList()) {
+            val r = log.record(name, text.lines().filter { it.isNotBlank() }.joinToString("；"), if (undo.isEmpty()) "" else undoText, undo)
+            if (r.undoable) acts?.add(r.id)
+        }
+        when (name) {
+            "home_control" -> {
+                val undo = mutableListOf<String>()
+                val out = container.homeAssistant.control(args.arg("entity_id"), args.arg("domain"), args.arg("area"), args.arg("action").orEmpty(), args.arg("value"), undo)
+                if ("：已" in out) rec(out, "把设备恢复成之前的状态", undo)
+                return out
+            }
+            "home_mode" -> {
+                val undo = mutableListOf<String>()
+                val out = container.homeAssistant.mode(args.arg("mode").orEmpty(), undo)
+                if ("已触发" in out || "已关闭" in out) rec(out, "把关掉的设备重新打开", undo)
+                return out
+            }
+            "remember" -> {
+                val t0 = System.currentTimeMillis()
+                return container.assistantMemory.add(args.arg("text").orEmpty()).fold(
+                    { item ->
+                        if (item.at >= t0) rec("记住：${item.text}", "忘掉这条记忆", listOf(item.id))
+                        "已记住：${item.text}"
+                    },
+                    { it.message ?: "没记成" },
+                )
+            }
+            "forget" -> {
+                val gone = container.assistantMemory.removeMatching(args.arg("keyword").orEmpty())
+                if (gone.isEmpty()) return "记忆里没有相关的条目"
+                rec("忘掉了 ${gone.size} 条记忆：" + gone.joinToString("；") { it.text }, "把忘掉的记忆记回来", gone.map { it.text })
+                return "已忘掉 ${gone.size} 条：" + gone.joinToString("；") { it.text }
+            }
+            "create_task" -> {
+                var made: AssistantTask? = null
+                val out = createTask(container, args) { made = it }
+                made?.let { rec("创建任务「${it.title}」：${it.whenText}", "删除这个任务", listOf(it.id)) }
+                return out
+            }
+            "task_control" -> {
+                val id = args.arg("id").orEmpty()
+                val before = container.assistantTasks.get(id)
+                val out = taskControl(container, args)
+                if (before != null && out.startsWith("已") && !out.startsWith("已执行")) {
+                    when (args.arg("action")) {
+                        "pause" -> rec(out, "恢复这个任务", listOf("resume", id))
+                        "resume" -> rec(out, "再把这个任务暂停", listOf("pause", id))
+                        "delete" -> rec(out, "把任务恢复回来", listOf("restore", ActionUndo.taskJson(before)))
+                    }
+                }
+                return out
+            }
+            "save_skill" -> {
+                val n = args.arg("name").orEmpty().trim('「', '」', '"').take(12)
+                val old = container.assistantSkills.state.value.firstOrNull { it.name.equals(n, ignoreCase = true) }
+                val out = exec(container, name, args)
+                if (out.startsWith("已存成")) rec(out.substringBefore("。"), if (old == null) "删掉这个快捷指令" else "恢复成之前的步骤", listOf(n, old?.steps.orEmpty()))
+                return out
+            }
+            "delete_skill" -> {
+                val s = container.assistantSkills.removeByName(args.arg("name").orEmpty()) ?: return "没有这个快捷指令"
+                rec("删除了快捷指令「${s.name}」", "把快捷指令恢复回来", listOf(s.name, s.steps))
+                return "已删除快捷指令「${s.name}」"
+            }
+            "set_dnd" -> {
+                val before = DeviceControl.dndFilter(ctx)
+                val out = exec(container, name, args)
+                if (out.startsWith("已")) rec(out, "还原勿扰状态", listOfNotNull(before?.toString()))
+                return out
+            }
+            "set_ringer" -> {
+                val before = DeviceControl.ringerMode(ctx)
+                val out = exec(container, name, args)
+                if (out.startsWith("已切到")) rec(out, "还原铃声模式", listOfNotNull(before?.toString()))
+                return out
+            }
+            "set_volume" -> {
+                val stream = args.arg("stream") ?: "media"
+                val before = DeviceControl.volumeNow(ctx, stream)
+                val out = exec(container, name, args)
+                if ("调到了" in out) rec(out, "还原音量", if (before == null) emptyList() else listOf(stream, before.toString()))
+                return out
+            }
+            "set_brightness" -> {
+                val before = DeviceControl.brightnessNow(ctx)
+                val out = exec(container, name, args)
+                if (out.startsWith("已改回") || out.startsWith("亮度调到了")) rec(out, "还原亮度", before?.let { listOf(it.first.toString(), it.second.toString()) }.orEmpty())
+                return out
+            }
+            "flashlight" -> {
+                val on = (args["on"] as? JsonPrimitive)?.contentOrNull != "false"
+                val out = exec(container, name, args)
+                if ("已打开" in out || "已关闭" in out) rec(out, if (on) "把手电筒关掉" else "把手电筒打开", listOf(if (on) "off" else "on"))
+                return out
+            }
+            else -> {
+                // 闹钟 / 倒计时 / 笔记：只记录，不撤销
+                val out = exec(container, name, args)
+                if (out.startsWith("已")) rec(out)
+                return out
+            }
+        }
+    }
+
+    private fun listActions(container: AppContainer): String {
+        val list = container.actionLog.state.value.take(10)
+        if (list.isEmpty()) return "我还没有办过需要记录的事"
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm")
+        return list.joinToString("\n") { r ->
+            val at = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(r.at), ZoneId.systemDefault()).format(fmt)
+            "· [${r.id}] $at ${r.text}" + when {
+                r.undone -> "（已撤销）"
+                r.undoable -> "（可撤销：${r.undoText}）"
+                else -> ""
+            }
+        }
+    }
+
+    private suspend fun exec(container: AppContainer, name: String, args: JsonObject): String = when (name) {
         "remember" -> container.assistantMemory.add(args.arg("text").orEmpty()).fold({ "已记住：${it.text}" }, { it.message ?: "没记成" })
         "forget" -> {
             val gone = container.assistantMemory.removeMatching(args.arg("keyword").orEmpty())
@@ -327,7 +476,7 @@ internal object AssistantTools {
         return "快捷指令「${skill.name}」的步骤（请依次办完，办不了的步骤如实说，最后用一句话汇报）：\n${skill.steps}"
     }
 
-    private fun createTask(container: AppContainer, args: JsonObject): String {
+    private fun createTask(container: AppContainer, args: JsonObject, onCreated: (AssistantTask) -> Unit = {}): String {
         val title = args.arg("title")?.take(20) ?: return "缺少任务名"
         val prompt = args.arg("prompt") ?: return "缺少任务指令"
         val m = Regex("^(\\d{1,2})[:：](\\d{2})").find(args.arg("time").orEmpty()) ?: return "时间要写成 HH:mm"
@@ -346,6 +495,7 @@ internal object AssistantTools {
             condition = args.arg("condition"),
         )
         container.assistantTasks.add(task).onFailure { return it.message ?: "没能创建" }
+        onCreated(task)
         val next = TaskTime.next(task, System.currentTimeMillis())
         val nextText = next?.let { LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it), ZoneId.systemDefault()) }
             ?.let { "${it.monthValue}月${it.dayOfMonth}日 %02d:%02d".format(it.hour, it.minute) } ?: "没有下一次"

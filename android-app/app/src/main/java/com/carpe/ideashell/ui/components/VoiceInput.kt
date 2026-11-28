@@ -392,7 +392,10 @@ class VoiceInputController(
         var intents: List<VoiceIntent> = emptyList()
         var polishError: String? = null
         // 没填大模型 Key 就静默用本地规则；填了但失败，提示一句并退回原始转写
-        if (settings.current.voicePolish && llm.configured) {
+        if (settings.current.voicePolish && llm.configured && VoiceIntents.isObviousAssistantRequest(raw, skillNames())) {
+            // 一眼就是对助手的指令 / 提问：跳过分类，直接交给助手（省一次大模型调用）
+            intents = listOf(VoiceIntent(CaptureKind.DAILY, raw, null, null, null, emptyList(), 0, answer = true))
+        } else if (settings.current.voicePolish && llm.configured) {
             try {
                 val now = LocalDateTime.now()
                 val system = VoiceIntents.systemPrompt(now, vocabulary = hot, todos = todoContext(), skills = skillNames())

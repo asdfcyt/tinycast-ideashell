@@ -36,11 +36,33 @@ object VoiceAgent {
     private const val MAX_HITS = 12
 
     /** [text] 是回答；[hits] 是查数据时碰到的待办 / 笔记，卡片上可点开 */
-    class Answer(val text: String, val hits: List<VoiceSearch.Hit>)
+    class Answer(val text: String, val hits: List<VoiceSearch.Hit>, val actions: List<String> = emptyList())
+
+    /** 工具开始执行时给界面看的一句进度（「正在联网搜索…」） */
+    private fun progressText(names: List<String>): String {
+        val n = names.distinct()
+        fun any(vararg keys: String) = n.any { it in keys }
+        return when {
+            any("web_search") -> "正在联网搜索…"
+            any("home_control", "home_mode") -> "正在控制家里的设备…"
+            any("home_status", "home_list", "home_alerts") -> "正在查看家里的设备…"
+            any("list_todos", "search_todos") -> "正在查待办…"
+            any("search_notes", "read_note") -> "正在翻笔记…"
+            any("day_summary", "focus_stats") -> "正在查你的记录…"
+            any("read_screen") -> "正在读取屏幕…"
+            any("get_location") -> "正在定位…"
+            any("set_dnd", "set_ringer", "set_volume", "set_brightness", "flashlight", "toggle_quick_setting", "phone_action") -> "正在操作手机…"
+            any("create_task", "task_control", "list_tasks") -> "正在处理助手任务…"
+            any("start_focus", "focus_control") -> "正在处理专注…"
+            any("undo_action", "list_actions") -> "正在翻动作记录…"
+            else -> "正在办理…"
+        }
+    }
 
     /** [scheduled]：助手任务到点自动运行（没人在场）：不给读屏幕 / 打开别的应用 / 改任务的工具 */
     /**
      * [onPartial]：不为空时用流式请求，回答文字边生成边交给它（已去掉 Markdown 标记；在后台线程回调）。
+     * [onProgress]：每一轮要执行工具之前回调一句进度（「正在联网搜索…」，在后台线程回调）。
      */
     suspend fun answer(
         container: AppContainer,
@@ -48,9 +70,11 @@ object VoiceAgent {
         context: String? = null,
         scheduled: Boolean = false,
         onPartial: ((String) -> Unit)? = null,
+        onProgress: ((String) -> Unit)? = null,
     ): Answer {
         if (!container.llm.configured) throw LlmException("还没有填写大模型 API Key")
         val hits = LinkedHashMap<String, VoiceSearch.Hit>()
+        val acts = java.util.Collections.synchronizedList(mutableListOf<String>())
         val messages = mutableListOf<JsonObject>()
         messages += msg("system", systemPrompt(LocalDateTime.now(), container.assistantMemory.promptBlock(), container.assistantSkills.promptBlock(), scheduled, container.homeAssistant.promptBlock(), container.place.promptLine()))
         val tools = toolsFor(scheduled)
@@ -68,10 +92,11 @@ object VoiceAgent {
             val content = (reply["content"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             if (calls.isEmpty() || last) {
                 if (content.isEmpty()) throw LlmException("没有得到回答")
-                return Answer(clean(content), hits.values.take(MAX_HITS))
+                return Answer(clean(content), hits.values.take(MAX_HITS), acts.toList())
             }
             // 把这一轮（带 tool_calls）原样放回对话，再逐个执行工具、把结果按 tool_call_id 放回去
             messages += reply
+            onProgress?.invoke(progressText(calls.mapNotNull { ((it["function"] as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull }))
             val results = coroutineScope {
                 calls.map { call ->
                     async {
@@ -79,7 +104,7 @@ object VoiceAgent {
                         val fn = call["function"] as? JsonObject
                         val name = (fn?.get("name") as? JsonPrimitive)?.contentOrNull.orEmpty()
                         val args = parseArgs((fn?.get("arguments") as? JsonPrimitive)?.contentOrNull)
-                        id to runTool(container, name, args, hits)
+                        id to runTool(container, name, args, hits, acts)
                     }
                 }.awaitAll()
             }
@@ -87,7 +112,7 @@ object VoiceAgent {
             if (calls.all { ((it["function"] as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull in setOf("home_control", "home_mode") } &&
                 results.all { r -> r.second.lines().all { "：已" in it } }
             ) {
-                return Answer(results.joinToString("\n") { it.second }.trim(), hits.values.take(MAX_HITS))
+                return Answer(results.joinToString("\n") { it.second }.trim(), hits.values.take(MAX_HITS), acts.toList())
             }
             for ((id, out) in results) {
                 messages += buildJsonObject {
@@ -139,16 +164,15 @@ object VoiceAgent {
         val placeText = if (place == null) "" else "\n\n用户现在大致在：$place。问天气、附近、本地新闻 / 价格、路线这类和地点有关的事，直接按这个地点处理（web_search 的 query 里写上城市 / 区），不要反问「你在哪」；要精确到街道、或你怀疑用户已经换了地方时才调 get_location；不要把这个位置主动说出来，除非用户问「我在哪」。"
         val skillsText = if (skills == null) "" else "\n\n用户存了这些快捷指令（一句话叫出名字就要照办）：$skills。用户说出其中一个的名字（或明显是在叫它）时，先调用 run_skill 取步骤，再依次办完，最后用一句话汇报。"
         return """
-你是用户的私人语音助手，用户用语音提了一个问题或请求。你通过工具查他的待办 / 笔记 / 专注数据，或替他办事（专注计时、记忆、定时任务、读屏幕、记笔记、闹钟 / 倒计时 / 拨号 / 导航 / 音乐、勿扰 / 音量 / 亮度 / 手电筒 / 打开应用 / 控制中心开关、快捷指令），再用中文回答。$memoryText$skillsText$homeText$placeText
-
-现在是 $today ${weekday(today)} ${"%02d:%02d".format(now.hour, now.minute)}。日期对照：$calendar。「本周」= 本周一到今天；「上周」= 上一个周一到周日；「最近一周」= 今天往前 6 天到今天。
+你是用户的私人语音助手，用户用语音提了一个问题或请求。你通过工具查他的待办 / 笔记 / 专注数据，或替他办事（专注计时、记忆、定时任务、读屏幕、记笔记、闹钟 / 倒计时 / 拨号 / 导航 / 音乐、勿扰 / 音量 / 亮度 / 手电筒 / 打开应用 / 控制中心开关、快捷指令），再用中文回答。当前时间、日期对照以及你记得的事 / 家里的设备 / 用户在哪等随时变化的信息放在本提示最后的「当前信息」里。「本周」= 本周一到今天；「上周」= 上一个周一到周日；「最近一周」= 今天往前 6 天到今天。
 
 规则：
 - 只根据工具返回的内容回答，查不到就如实说「没查到」，绝对不要编造；数量、时长要和工具结果一致。
 - 需要什么查什么，能一次查完的并行调用；不要重复调用同样的工具。
 - 回答是给人在手机卡片 / 锁屏通知里看的（有时还会被念出来）：纯文字、不要 Markdown、不要客套，先说结论，最多 5 行、总共 150 字以内（针对屏幕内容的问题例外，见下）；列条目时用「· 」开头，最多列 5 条，多的说「等 N 项」。
 - 笔记只引用标题和摘要里有的信息；需要细节再用 read_note 读全文。
-- 能办的事：start_focus / focus_control（专注计时）、remember / forget（记忆）、create_task / list_tasks / task_control（定时或条件任务）、save_skill / run_skill / delete_skill（快捷指令）、read_screen、create_note、set_alarm / set_timer / dial / navigate / media_control、set_dnd / set_ringer / set_volume / set_brightness / flashlight / open_app / open_settings / phone_action / toggle_quick_setting（控制手机）、home_list / home_control / home_status / home_mode / home_alerts（家里的米家等智能设备）、web_search（联网搜索）、get_location（我在哪）。只有用户明确要求才调用，做完用一句话告诉他结果。
+- 能办的事：start_focus / focus_control（专注计时）、remember / forget（记忆）、create_task / list_tasks / task_control（定时或条件任务）、save_skill / run_skill / delete_skill（快捷指令）、read_screen、create_note、set_alarm / set_timer / dial / navigate / media_control、set_dnd / set_ringer / set_volume / set_brightness / flashlight / open_app / open_settings / phone_action / toggle_quick_setting（控制手机）、home_list / home_control / home_status / home_mode / home_alerts（家里的米家等智能设备）、web_search（联网搜索）、get_location（我在哪）、list_actions / undo_action（你办过的事 / 撤销）。只有用户明确要求才调用，做完用一句话告诉他结果。
+- 你办过的事都有记录：「你刚才做了什么」「你都帮我办了什么」用 list_actions；「撤销」「撤回刚才那个」「刚才那个不要了」「还原」用 undo_action（不带 id = 撤销最近一条能撤销的，带 id 撤销指定的）；用户指的明显是更早的某件事时，先 list_actions 找到它的 id。撤销不了的（闹钟 / 笔记 / 触发场景等）如实说明，并告诉他怎么手动处理。
 - 控制家里的设备时：先 home_list 找到 entity_id（带房间 / 设备名关键词），再 home_control；「所有灯」这类批量要求用 domain（+ area）一次完成；结果如实转述（离线 / 没找到 / 连不上就直说），不要假装办成；门锁、报警、摄像头不能控制。
 - 家里的状态：「灯都关了吗」「客厅开着什么」「家里温度 / 湿度」「有没有设备离线」用 home_status（可带 area / domain）；「离家 / 出门模式」「回家模式」「睡觉 / 晚安模式」用 home_mode（先找 HA 里同名场景，没有就按默认关灯 / 空调等）；「设备电量低 / 温湿度异常 / 设备离线」的检查用 home_alerts。要「有异常就提醒我」：create_task（每天固定时间，prompt 写「调用 home_alerts 检查家里设备」，condition 写「home_alerts 报告有异常」），并告诉用户一个任务每天只检查一次。
 - 控制手机时：工具返回「还没有……权限」就把原因和去哪里授权如实告诉用户（已经替他打开了授权页）；WLAN / 蓝牙 / 飞行模式 / 移动数据 / NFC / 热点这类开关用 toggle_quick_setting，失败了再建议 open_settings；不要假装已经办成。
@@ -159,6 +183,9 @@ object VoiceAgent {
 - 针对屏幕内容的提问（总结 / 解释 / 翻译 / 判断对不对 / 顺带介绍里面提到的人物或概念）：你自己直接答，不要说做不到、也不要建议他去问别的 AI。先 read_screen，依据屏幕内容并结合你自己的知识作答；这类回答可以展开一些：最多 10 行、总共 320 字以内，先说结论。屏幕内容读不到时，把 read_screen 说的原因告诉用户，不要编造页面内容。
 - 「今天的第一个任务」= list_todos(today) 里**计划日期是今天**的未完成待办中时间最靠前的一条（没有时间的排在有时间的后面；已逾期的不算今天）；「接下来要做的」同理。要对某个任务开始专注，先 list_todos 找到它，再用它的 id 调 start_focus。
 - 你不能新建 / 修改 / 删除待办，也不能改 / 删已有笔记；用户要待办时，告诉他直接说「提醒我……」「把……改到……」即可。
+
+当前信息：
+现在是 $today ${weekday(today)} ${"%02d:%02d".format(now.hour, now.minute)}。日期对照：$calendar。$memoryText$skillsText$homeText$placeText
         """.trimIndent()
     }
 
@@ -277,10 +304,10 @@ object VoiceAgent {
     internal fun JsonObject.day(key: String): LocalDate? = arg(key)?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
 
     /** 执行一个工具，返回给模型看的文字；出错也返回文字（让模型自己决定怎么说），不抛异常 */
-    private suspend fun runTool(container: AppContainer, name: String, args: JsonObject, hits: MutableMap<String, VoiceSearch.Hit>): String {
+    private suspend fun runTool(container: AppContainer, name: String, args: JsonObject, hits: MutableMap<String, VoiceSearch.Hit>, acts: MutableList<String>): String {
         Log.i(TAG, "tool $name $args")
         return try {
-            if (name in AssistantTools.names) return AssistantTools.run(container, name, args)
+            if (name in AssistantTools.names) return AssistantTools.run(container, name, args, acts)
             when (name) {
                 "day_summary" -> daySummary(container, args)
                 "focus_stats" -> focusStats(container, args)
