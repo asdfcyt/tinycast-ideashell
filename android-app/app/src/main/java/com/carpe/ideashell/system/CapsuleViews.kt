@@ -48,14 +48,14 @@ internal fun VoiceCapsuleService.paperBackground(): ReceiptBackground =
     ReceiptBackground(pal.bg, pal.stroke, pal.accentSoft, dp(4).toFloat(), dp(1).toFloat(), 0f, dp(10).toFloat(), dp(PAPER_TEETH_DP).toFloat())
 
 /** 墨色底的小票头标签（「助手」「确认」「撤销」这类类别名） */
-internal fun VoiceCapsuleService.inkTag(value: String): TextView = TextView(this).apply {
+internal fun VoiceCapsuleService.inkTag(value: String, bg: Int = pal.text): TextView = TextView(this).apply {
     text = value
     setTextColor(pal.paper)
     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
     typeface = Typeface.DEFAULT_BOLD
     maxLines = 1
     setPadding(dp(8), dp(2), dp(8), dp(2))
-    background = GradientDrawable().apply { setColor(pal.text); cornerRadius = dp(9).toFloat() }
+    background = GradientDrawable().apply { setColor(bg); cornerRadius = dp(9).toFloat() }
 }
 
 /** 圆形图标按钮（印章）：细描边的圆里一个线条图标 */
@@ -209,7 +209,9 @@ internal class WaveView(context: Context, color: Int, maxDp: Int = WAVE_MAX_DP) 
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(desiredW.toInt(), MeasureSpec.getSize(heightMeasureSpec).takeIf { it > 0 } ?: (30 * density).toInt())
+        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) MeasureSpec.getSize(widthMeasureSpec).toFloat() else minW
+        desiredW = w.coerceAtMost(maxW)
+        setMeasuredDimension(w.toInt(), MeasureSpec.getSize(heightMeasureSpec).takeIf { it > 0 } ?: (30 * density).toInt())
     }
 
     override fun onDraw(canvas: Canvas) {

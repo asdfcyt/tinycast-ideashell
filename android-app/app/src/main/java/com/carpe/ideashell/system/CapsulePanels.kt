@@ -44,7 +44,7 @@ internal fun VoiceCapsuleService.renderRecording() {
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(18), dp(9), dp(12), dp(9))
+        setPadding(dp(14), dp(9), dp(8), dp(9))
     }
     val redDot = View(this).apply {
         background = GradientDrawable().apply {
@@ -79,9 +79,10 @@ internal fun VoiceCapsuleService.renderRecording() {
     row.addView(timer, LinearLayout.LayoutParams(dp(46), LinearLayout.LayoutParams.WRAP_CONTENT))
     timerText = timer
     val w = WaveView(this, pal.text)
-    row.addView(w, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
-        marginStart = dp(4)
-        marginEnd = dp(12)
+    // 波形占满剩下的宽度：录音和整理中两个面板一样宽（PRINT_PANEL_DP）
+    row.addView(w, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+        marginStart = dp(2)
+        marginEnd = dp(8)
     })
     wave = w
     row.addView(stopButton(), LinearLayout.LayoutParams(dp(38), dp(38)))
@@ -96,20 +97,21 @@ internal fun VoiceCapsuleService.renderRecording() {
                 dismissWithSlide()
             }
         },
-        LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(2) },
+        LinearLayout.LayoutParams(dp(34), dp(38)),
     )
     val live = label("", 13f).apply {
         alpha = 0.7f
         visibility = View.GONE
         maxLines = 2
-        maxWidth = dp(200)
+        maxWidth = dp(PRINT_PANEL_DP)
         ellipsize = TextUtils.TruncateAt.END
-        setPadding(dp(18), 0, dp(14), dp(10))
+        setPadding(dp(16), 0, dp(14), dp(10))
     }
     liveText = live
     liveShown = ""
     val box = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
+        minimumWidth = dp(PRINT_PANEL_DP)
         addView(row)
         addView(live)
     }
@@ -125,7 +127,7 @@ internal fun VoiceCapsuleService.renderProcessing() {
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(14), dp(10), dp(12), dp(10))
+        setPadding(dp(14), dp(9), dp(8), dp(9))
     }
     row.addView(inkTag("整理中"), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
     row.addView(
@@ -138,8 +140,8 @@ internal fun VoiceCapsuleService.renderProcessing() {
     val status = label("正在识别整理…", 14f)
     processingText = status
     liveText = null
-    row.addView(status, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        marginEnd = dp(14)
+    row.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+        marginEnd = dp(8)
     })
     row.addView(
         label("放弃", 14f).apply {
@@ -156,12 +158,13 @@ internal fun VoiceCapsuleService.renderProcessing() {
     // 整理中：下面一行行「打」出占位文字，纸跟着变长
     val box = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
+        minimumWidth = dp(PRINT_PANEL_DP)
         addView(row)
         addView(
             PrintLines(this@renderProcessing, pal.text),
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(18)
-                marginEnd = dp(30)
+                marginStart = dp(16)
+                marginEnd = dp(32)
             },
         )
     }
@@ -590,11 +593,15 @@ internal fun VoiceCapsuleService.showMessage(message: String, error: Boolean, du
             setImageResource(if (error) R.drawable.rc_close else R.drawable.rc_check)
             imageTintList = ColorStateList.valueOf(if (error) pal.error else pal.green)
         },
-        LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) },
+        LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) },
     )
+    box.addView(inkTag(if (error) "出错" else "提示", if (error) pal.error else pal.text), LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+    ).apply { marginEnd = dp(8) })
     box.addView(label(message, 15f).apply {
-        maxWidth = dp(260)
-        if (error) setTextColor(pal.error)
+        maxWidth = dp(230)
+        maxLines = 3
+        ellipsize = TextUtils.TruncateAt.END
     })
     addSmall(box)
     recenter()

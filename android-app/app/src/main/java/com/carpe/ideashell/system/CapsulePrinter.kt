@@ -18,6 +18,9 @@ import android.widget.LinearLayout
  */
 internal const val PRINT_FEED_DP = 28
 
+/** 录音 / 整理中两个出票面板的统一宽度（dp） */
+internal const val PRINT_PANEL_DP = 264
+
 /** 外壳现在是不是在「出票」（录音 / 整理中） */
 internal const val PRINTING_TAG = "printing"
 
