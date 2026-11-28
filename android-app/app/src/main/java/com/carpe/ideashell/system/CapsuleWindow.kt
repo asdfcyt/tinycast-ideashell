@@ -29,7 +29,7 @@ import kotlinx.coroutines.cancel
 private const val CENTER_OFFSET_DP = 28
 
 /** 录音时悬浮窗的固定宽度：录音面板里除波形外约 190dp，加上波形最宽的 [WAVE_MAX_DP] */
-private const val RECORD_WINDOW_DP = 216 + WAVE_MAX_DP + 6
+private const val RECORD_WINDOW_DP = 216 + WAVE_MAX_DP + 6 + 2 * PRINTER_INSET_DP + PRINTER_MARGIN_END_DP
 
 
 internal fun VoiceCapsuleService.newTransition() = LayoutTransition().apply {
@@ -339,20 +339,28 @@ internal fun VoiceCapsuleService.ensureSurface(): FrameLayout {
 internal fun VoiceCapsuleService.swap(content: View, onSwapped: (() -> Unit)? = null) {
     val s = ensureSurface()
     val old = s.getChildAt(0)
-    if (old == null) {
+    // 录音 / 整理中是「出票」：外壳换成小票机；其余面板是普通回执纸
+    val printing = shown == CapsuleShown.RECORDING || shown == CapsuleShown.PROCESSING
+    fun place() {
+        val wasPrinting = s.isPrinting()
+        applyPrinting(printing)
         s.addView(content)
+        if (old != null) {
+            content.alpha = 0f
+            content.animate().alpha(1f).setDuration(200).setStartDelay(60).start()
+        }
+        if (printing) feedPaper(content, first = !wasPrinting)
         recenter()
         onSwapped?.invoke()
+    }
+    if (old == null) {
+        place()
         return
     }
     for (i in 1 until s.childCount) s.getChildAt(i).animate().alpha(0f).setDuration(90).start()
     old.animate().alpha(0f).setDuration(90).withEndAction {
         s.removeAllViews()
-        content.alpha = 0f
-        s.addView(content)
-        content.animate().alpha(1f).setDuration(200).setStartDelay(60).start()
-        recenter()
-        onSwapped?.invoke()
+        place()
     }.start()
 }
 
