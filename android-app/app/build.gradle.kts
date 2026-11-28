@@ -14,8 +14,8 @@ android {
         applicationId = "com.carpe.ideashell"
         minSdk = 29
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.14.0"
+        versionCode = 20
+        versionName = "0.15.0"
     }
 
     buildTypes {
