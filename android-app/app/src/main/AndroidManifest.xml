@@ -171,6 +171,17 @@
                 android:resource="@xml/excerpt_service" />
         </service>
 
+        <!-- 通知读取：语音助手「看通知 / 验证码 / 取件码」用，只放在内存里，不落盘不上传 -->
+        <service
+            android:name=".system.NotificationWatcher"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- 透明跳板：切换快速摘录模式（桌面快捷方式用） -->
         <activity
             android:name=".ui.capture.ExcerptToggleActivity"

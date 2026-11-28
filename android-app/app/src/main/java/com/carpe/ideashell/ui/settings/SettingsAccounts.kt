@@ -223,7 +223,7 @@ private fun LlmConfigDialog(
     }
 }
 
-/** 腾讯云密钥：到腾讯云控制台「访问管理 → API 密钥管理」创建，并开通「文字识别」「语音识别」 */
+/** 腾讯云密钥：到腾讯云控制台「访问管理 → API 密钥管理」创建，并开通「文字识别」「语音识别」「语音合成」「元宝搜索」（用到哪个开通哪个） */
 @Composable
 private fun OcrKeyDialog(
     initialId: String,
@@ -235,7 +235,7 @@ private fun OcrKeyDialog(
     var key by remember { mutableStateOf(initialKey) }
     InputSheet(
         title = "腾讯云密钥",
-        hint = "文字识别、语音识别共用；两项留空保存即清除",
+        hint = "文字识别、语音识别、语音合成、元宝搜索共用；两项留空保存即清除",
         onDismiss = onDismiss,
         onConfirm = {
             onConfirm(id, key)

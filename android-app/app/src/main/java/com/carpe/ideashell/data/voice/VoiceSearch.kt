@@ -20,7 +20,19 @@ object VoiceSearch {
     class Hit(val isNote: Boolean, val id: String, val title: String, val sub: String, val url: String? = null)
 
     /** [text] 是几行能直接看 / 放通知里的文字；[hits] 是可以点开的条目；[keyword] 用来跳到拾忆的搜索页看全部 */
-    class Result(val text: String, val hits: List<Hit>, val keyword: String, val isAnswer: Boolean = false, val actions: List<String> = emptyList())
+    /** 助手办这件事经过的一步（回执卡片上可展开）：[label] 做了什么，[detail] 针对什么，[ms] 用时 */
+    class Step(val label: String, val detail: String, val ms: Long)
+
+    class Result(
+        val text: String,
+        val hits: List<Hit>,
+        val keyword: String,
+        val isAnswer: Boolean = false,
+        val actions: List<String> = emptyList(),
+        val steps: List<Step> = emptyList(),
+        /** 听到的原话（回执第一步） */
+        val heard: String = "",
+    )
 
     fun merge(list: List<Result>): Result = Result(
         text = list.joinToString("\n") { it.text },
@@ -28,6 +40,8 @@ object VoiceSearch {
         keyword = list.firstOrNull { it.keyword.isNotBlank() }?.keyword.orEmpty(),
         isAnswer = list.any { it.isAnswer },
         actions = list.flatMap { it.actions },
+        steps = list.flatMap { it.steps },
+        heard = list.firstOrNull { it.heard.isNotBlank() }?.heard.orEmpty(),
     )
 
     /** 待办查询（「今天还有什么没做」）的结果也做成可点开的条目 */

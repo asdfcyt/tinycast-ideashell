@@ -402,7 +402,8 @@ class VoiceCapsuleService : Service() {
         }
     }
 
-    internal fun begin(hold: Boolean, headless: Boolean = false) {
+    /** [inCard]：在回答卡片上「按住追问」录音：录音状态由卡片自己显示，不换成录音胶囊 */
+    internal fun begin(hold: Boolean, headless: Boolean = false, inCard: Boolean = false) {
         this.headless = headless
         if (!headless && !Settings.canDrawOverlays(this)) {
             stopSelfClean()
@@ -430,7 +431,7 @@ class VoiceCapsuleService : Service() {
         speechMs = 0L
         lastVoiceMs = 0L
         lastTickMs = 0L
-        if (headless) shown = CapsuleShown.RECORDING else renderRecording()
+        if (headless || inCard) shown = CapsuleShown.RECORDING else renderRecording()
         stopTick()
         scheduleTick()
         if (hold && pendingRelease) {

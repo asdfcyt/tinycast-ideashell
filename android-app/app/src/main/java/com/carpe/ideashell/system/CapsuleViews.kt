@@ -104,7 +104,7 @@ internal class Square(context: Context) : View(context) {
  * 每一帧按真实帧间隔让高度指数式靠近目标；变长时左边新出现的竖条是渐显的。
  * 宽度只是视图在窗口里长大（窗口是预先开到最宽的），不触发系统重排悬浮窗。
  */
-internal class WaveView(context: Context, color: Int) : View(context) {
+internal class WaveView(context: Context, color: Int, maxDp: Int = WAVE_MAX_DP) : View(context) {
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
@@ -113,7 +113,7 @@ internal class WaveView(context: Context, color: Int) : View(context) {
     }
     private val slot = 5.2f * density
     private val minW = 26f * density
-    private val maxW = WAVE_MAX_DP * density
+    private val maxW = maxDp * density
     private val maxBars = (maxW / slot).toInt() + 2
     private val heights = FloatArray(maxBars)
     private val phases = FloatArray(maxBars) { i -> ((i * 37) % 11) * 0.57f }

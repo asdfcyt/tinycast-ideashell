@@ -42,6 +42,7 @@ import com.carpe.ideashell.data.settings.SpeakEngine
 import com.carpe.ideashell.data.tts.SpeechOut
 import com.carpe.ideashell.data.tts.TencentTts
 import com.carpe.ideashell.system.ExcerptService
+import com.carpe.ideashell.system.NotificationWatcher
 import com.carpe.ideashell.ui.components.AppTextField
 import com.carpe.ideashell.ui.components.RowDivider
 import com.carpe.ideashell.ui.glass.GlassAlertDialog as AlertDialog
@@ -72,12 +73,15 @@ internal fun AssistantSection(env: SettingsEnv) {
     var placeLevel by remember { mutableStateOf(container.place.level()) }
     var dndOn by remember { mutableStateOf(DeviceControl.dndAccessGranted(context)) }
     var writeOn by remember { mutableStateOf(DeviceControl.writeSettingsGranted(context)) }
+    var notifOn by remember { mutableStateOf(NotificationWatcher.isEnabled(context)) }
     LifecycleResumeEffect(Unit) {
         held = isAssistantHeld(context)
         contactsOn = context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         placeLevel = container.place.level()
         dndOn = DeviceControl.dndAccessGranted(context)
         writeOn = DeviceControl.writeSettingsGranted(context)
+        notifOn = NotificationWatcher.isEnabled(context)
+        NotificationWatcher.rebindIfNeeded(context)
         onPauseOrDispose { }
     }
     val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { held = isAssistantHeld(context) }
@@ -216,6 +220,14 @@ internal fun AssistantSection(env: SettingsEnv) {
             title = "修改系统设置",
             summary = if (writeOn) "已允许" else "未允许",
             onClick = { if (!writeOn) DeviceControl.openWriteSettings(context) else toast(context, "已经允许了") },
+            trailing = { Chevron() },
+        )
+        RowDivider()
+        SettingsItem(
+            icon = Icons.Filled.Notifications,
+            title = "通知读取",
+            summary = if (notifOn) "已允许 · 只存内存" else "未允许 · 用于查通知 / 验证码 / 取件码",
+            onClick = { NotificationWatcher.openSettings(context) },
             trailing = { Chevron() },
         )
         RowDivider()

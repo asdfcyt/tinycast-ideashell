@@ -112,9 +112,19 @@ class LlmClient(
     /** 联网搜索的结果：[text] 是带事实的摘要；[sources] 是（标题, 链接），可能为空（接口不返回出处时） */
     class WebSearchResult(val text: String, val sources: List<Pair<String, String>>)
 
-    /** 当前配置的大模型接口能不能联网搜索：DeepSeek 官方、阿里云百炼可以 */
+    /** 填了腾讯云密钥（和文字识别 / 语音识别共用同一对）就能用元宝搜索 */
+    val yuanbaoConfigured: Boolean
+        get() = !credentials.tencentSecretId.isNullOrBlank() && !credentials.tencentSecretKey.isNullOrBlank()
+
+    /** 能不能联网搜索：配了腾讯云密钥（元宝搜索），或大模型接口是 DeepSeek 官方 / 阿里云百炼 */
     val canSearch: Boolean
-        get() = searchHost(settings.current.llmBaseUrl) != null
+        get() = yuanbaoConfigured || searchHost(settings.current.llmBaseUrl) != null
+
+    private val searchClient: OkHttpClient = http.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
+        .build()
 
     private fun searchHost(baseUrl: String): String? {
         val host = runCatching { java.net.URI(baseUrl.trim()).host }.getOrNull().orEmpty().lowercase()
@@ -126,11 +136,91 @@ class LlmClient(
     }
 
     /**
-     * 联网搜索：不另外接搜索服务，直接用大模型服务自带的搜索——
+     * 联网搜索：配了腾讯云密钥就用腾讯元宝搜索（直接返回网页摘要，不额外调一次大模型，更快）；
+     * 没配、或元宝搜索失败（没开通 / 没授权 / 限频）时，退回大模型服务自带的搜索（[deepSearch]）。
+     */
+    suspend fun webSearch(query: String): WebSearchResult {
+        if (yuanbaoConfigured) {
+            try {
+                return yuanbaoSearch(query)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("LlmClient", "yuanbao search failed: ${e.message}")
+                if (searchHost(settings.current.llmBaseUrl) == null) throw (e as? LlmException ?: LlmException("元宝搜索失败：" + (e.message ?: e.javaClass.simpleName)))
+            }
+        }
+        return deepSearch(query)
+    }
+
+    /**
+     * 腾讯元宝搜索（云 API `wsa` / SearchPro，2025-05-08）：和文字识别、语音共用 SecretId / SecretKey，
+     * 需要在腾讯云控制台开通「元宝搜索」。返回的是排好序的网页摘要，由助手的大模型读完再作答。
+     */
+    private suspend fun yuanbaoSearch(query: String): WebSearchResult {
+        val id = credentials.tencentSecretId
+        val secret = credentials.tencentSecretKey
+        if (id.isNullOrBlank() || secret.isNullOrBlank()) throw LlmException("还没有配置腾讯云密钥")
+        val body = try {
+            com.carpe.ideashell.data.asr.TencentCloudApi.call(
+                http = searchClient,
+                host = "wsa.tencentcloudapi.com",
+                service = "wsa",
+                action = "SearchPro",
+                version = "2025-05-08",
+                secretId = id,
+                secretKey = secret,
+                payload = buildJsonObject { put("Query", query) }.toString(),
+            )
+        } catch (e: IOException) {
+            throw LlmException("连不上元宝搜索：" + (e.message?.take(60) ?: e.javaClass.simpleName))
+        }
+        val response = try {
+            Json.parseToJsonElement(body).jsonObject["Response"] as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: throw LlmException("元宝搜索返回了无法解析的内容")
+        (response["Error"] as? JsonObject)?.let { e ->
+            val code = (e["Code"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val msg = (e["Message"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            throw LlmException(
+                when {
+                    code.startsWith("ResourceNotFound") || code.startsWith("ResourceUnavailable") -> "元宝搜索还没有开通（腾讯云控制台开通「元宝搜索」）"
+                    code.startsWith("UnauthorizedOperation") || code.startsWith("AuthFailure") -> "元宝搜索没有授权（$code）"
+                    code.startsWith("RequestLimitExceeded") -> "元宝搜索请求太频繁"
+                    else -> "元宝搜索失败：$code ${msg.take(60)}"
+                },
+            )
+        }
+        val pages = (response["Pages"] as? JsonArray).orEmpty().mapNotNull { el ->
+            val raw = (el as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        }
+        if (pages.isEmpty()) throw LlmException("没有搜到相关内容")
+        fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val shown = pages.take(6)
+        val text = buildString {
+            append("元宝搜索「").append(query).append("」的结果（依据这些网页摘要作答，可顺带提一下来源站点；摘要里没有的不要编）：\n")
+            shown.forEachIndexed { i, p ->
+                val snippet = p.str("content").ifBlank { p.str("passage") }.replace(Regex("\\s+"), " ").take(260)
+                append("[").append(i + 1).append("] ").append(p.str("title").take(60))
+                listOf(p.str("site"), p.str("date")).filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }?.let { append("｜").append(it.joinToString("｜")) }
+                append('\n').append(snippet).append('\n')
+            }
+        }.trim()
+        val sources = shown.mapNotNull { p ->
+            val url = p.str("url").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            (p.str("title").ifBlank { p.str("site") }.ifBlank { url }) to url
+        }.take(5)
+        return WebSearchResult(text, sources)
+    }
+
+    /**
+     * 用大模型服务自带的搜索——
      * DeepSeek 官方接口声明 `deepseek_web_search` 工具（服务端搜索，调用本身不收费，只算模型 token，并返回引用），
      * 阿里云百炼传 `enable_search`（按次另收费，不返回出处）。其他接口不支持。
      */
-    suspend fun webSearch(query: String): WebSearchResult {
+    private suspend fun deepSearch(query: String): WebSearchResult {
         val key = credentials.llmKey
         if (key.isNullOrBlank()) throw LlmException("还没有填写大模型 API Key")
         val s = settings.current

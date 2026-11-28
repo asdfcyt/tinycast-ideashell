@@ -32,6 +32,7 @@ internal object AssistantTools {
     val NOT_FOR_SCHEDULED = setOf(
         "read_screen", "dial", "navigate", "create_task", "task_control", "set_timer",
         "open_app", "open_settings", "phone_action", "toggle_quick_setting", "save_skill", "delete_skill", "undo_action",
+        "open_notification",
     )
 
     private fun JsonObject.arg(key: String): String? =
@@ -82,6 +83,37 @@ internal object AssistantTools {
         VoiceAgent.tool(
             "read_screen",
             "读取用户此刻正在看的屏幕内容（文字和选中的文字；页面是图片 / 自绘内容读不到文字时，会自动截屏做文字识别）。用户说「这页 / 这段 / 这篇 / 屏幕上 / 这个」时先用它。读不到会说明原因。",
+        ),
+        VoiceAgent.tool(
+            "read_notifications",
+            "读取最近收到的手机通知（只有用户开启「通知读取」之后收到的；放在内存里，最多 24 小时）。用户问「有什么新通知 / 谁找我 / 微信说了什么 / 快递到了吗 / 验证码是多少 / 取件码多少」时用。每条带编号（给 open_notification 用），验证码 / 取件码会单独标出。app 填应用名（如「微信」），keyword 填内容关键词（如「验证码」「取件」），minutes 默认 180。",
+            props = {
+                putJsonObject("app") { put("type", "string") }
+                putJsonObject("keyword") { put("type", "string") }
+                putJsonObject("minutes") { put("type", "integer") }
+            },
+        ),
+        VoiceAgent.tool(
+            "open_notification",
+            "点开某条通知对应的页面（回复消息 / 看快递详情）。id 来自 read_notifications 的编号。",
+            props = { putJsonObject("id") { put("type", "integer") } },
+            required = listOf("id"),
+        ),
+        VoiceAgent.tool(
+            "copy_text",
+            "把一段文字复制到剪贴板（用户说「把验证码复制一下」「复制取件码」时用）。text 只写要复制的那一小段（如 123456）。",
+            props = { putJsonObject("text") { put("type", "string") } },
+            required = listOf("text"),
+        ),
+        VoiceAgent.tool(
+            "create_todo",
+            "新建一条待办。普通的「提醒我……」系统会直接处理，不用它；只有内容来自你读到的通知 / 屏幕、需要你整理后再记（「把这条消息提醒我回复」「这个取件码明天提醒我去取」）时才用。content 写成一句完整的待办（含对象和要点）；date yyyy-MM-dd 和 time HH:mm 可选，没说时间就不填。",
+            props = {
+                putJsonObject("content") { put("type", "string") }
+                putJsonObject("date") { put("type", "string") }
+                putJsonObject("time") { put("type", "string") }
+            },
+            required = listOf("content"),
         ),
         VoiceAgent.tool(
             "save_skill",
@@ -290,7 +322,7 @@ internal object AssistantTools {
     private val LOGGED = setOf(
         "remember", "forget", "create_task", "task_control", "save_skill", "delete_skill",
         "set_dnd", "set_ringer", "set_volume", "set_brightness", "flashlight",
-        "home_control", "home_mode", "set_alarm", "set_timer", "create_note",
+        "home_control", "home_mode", "set_alarm", "set_timer", "create_note", "create_todo",
     )
 
     /**
@@ -436,6 +468,10 @@ internal object AssistantTools {
         "list_tasks" -> listTasks(container)
         "task_control" -> taskControl(container, args)
         "read_screen" -> readScreen(container)
+        "read_notifications" -> readNotifications(container, args)
+        "open_notification" -> openNotification(args)
+        "copy_text" -> copyText(container, args)
+        "create_todo" -> createTodo(container, args)
         "create_note" -> createNote(container, args)
         "set_alarm" -> SystemActions.setAlarm(container.appContext, args.int("hour") ?: -1, args.int("minute") ?: 0, args.arg("label"), args.ints("days"))
         "set_timer" -> SystemActions.setTimer(container.appContext, args.int("seconds") ?: 0, args.arg("label"))
@@ -534,6 +570,66 @@ internal object AssistantTools {
             if (!s.selection.isNullOrBlank()) append("选中的文字：${s.selection}\n")
             append("屏幕文字：\n${s.text}")
         }
+    }
+
+    private fun readNotifications(container: AppContainer, args: JsonObject): String {
+        val ctx = container.appContext
+        if (!com.carpe.ideashell.system.NotificationWatcher.isEnabled(ctx)) {
+            return "还没有开启通知读取权限（设置 → 语音助手 → 系统权限 → 通知读取）"
+        }
+        com.carpe.ideashell.system.NotificationWatcher.rebindIfNeeded(ctx)
+        val minutes = args.int("minutes") ?: 180
+        val list = com.carpe.ideashell.system.NotificationWatcher.recent(args.arg("app"), args.arg("keyword"), minutes)
+        if (list.isEmpty()) {
+            return if (com.carpe.ideashell.system.NotificationWatcher.instance == null) "通知读取服务还没在运行，请在系统通知读取设置里把拾忆关掉再打开一次"
+            else "最近 ${minutes.coerceIn(1, 1440)} 分钟内没有符合的通知（只能看到开启权限之后收到的）"
+        }
+        val now = System.currentTimeMillis()
+        return list.joinToString("\n") { n ->
+            val ago = ((now - n.at) / 60_000L).toInt().let { if (it < 1) "刚刚" else if (it < 60) "${it}分钟前" else "${it / 60}小时前" }
+            val who = if (n.title.isNotEmpty()) n.title + "：" else ""
+            "[${n.id}] $ago｜${n.app}｜$who${n.text.replace('\n', ' ').take(160)}" + (if (n.codes.isNotEmpty()) "  ⟨" + n.codes.joinToString("、") + "⟩" else "")
+        }
+    }
+
+    private fun openNotification(args: JsonObject): String {
+        val n = com.carpe.ideashell.system.NotificationWatcher.byId(args.int("id") ?: return "缺少 id")
+            ?: return "找不到这条通知（可能已过期），先用 read_notifications 看一下"
+        val pi = n.open ?: return "这条通知没有可打开的页面"
+        return try {
+            pi.send()
+            "已打开「${n.app}」的这条通知"
+        } catch (e: Exception) {
+            "打不开这条通知：" + (e.message ?: "它可能已经失效")
+        }
+    }
+
+    private fun copyText(container: AppContainer, args: JsonObject): String {
+        val text = args.arg("text") ?: return "没有要复制的内容"
+        val cm = container.appContext.getSystemService(android.content.ClipboardManager::class.java)
+        return try {
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("拾忆", text))
+            "已复制：" + (if (text.length > 24) text.take(24) + "…" else text)
+        } catch (e: Exception) {
+            "复制失败：" + (e.message ?: "系统不让后台写剪贴板")
+        }
+    }
+
+    private suspend fun createTodo(container: AppContainer, args: JsonObject): String {
+        val content = args.arg("content") ?: return "没有待办内容"
+        val date = args.arg("date")?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val time = args.arg("time")?.let { runCatching { java.time.LocalTime.parse(it) }.getOrNull() }
+        val schedule = when {
+            date != null -> com.carpe.ideashell.core.capture.CaptureSchedule(date, time)
+            time != null -> {
+                val now = LocalDateTime.now()
+                com.carpe.ideashell.core.capture.CaptureSchedule(if (time.isAfter(now.toLocalTime())) now.toLocalDate() else now.toLocalDate().plusDays(1), time)
+            }
+            else -> null
+        }
+        container.captures.submitText(content, CaptureKind.TODO, "voice", schedule = schedule) ?: return "没能记成待办"
+        val whenText = schedule?.let { " · ${it.date.monthValue}月${it.date.dayOfMonth}日" + (it.time?.let { t -> " %02d:%02d".format(t.hour, t.minute) } ?: "") }.orEmpty()
+        return "已记成待办：${content.take(40)}$whenText"
     }
 
     private suspend fun createNote(container: AppContainer, args: JsonObject): String {

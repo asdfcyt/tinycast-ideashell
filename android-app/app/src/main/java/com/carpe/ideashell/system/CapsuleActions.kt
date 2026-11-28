@@ -35,7 +35,7 @@ internal suspend fun VoiceCapsuleService.answerOf(container: com.carpe.ideashell
         onProgress = { postProgress(it) },
     )
     VoiceSession.attach(raw, "回答：" + a.text)
-    VoiceSearch.Result(a.text, a.hits, "", isAnswer = true, actions = a.actions)
+    VoiceSearch.Result(a.text, a.hits, "", isAnswer = true, actions = a.actions, steps = a.steps, heard = question)
 } catch (e: kotlinx.coroutines.CancellationException) {
     throw e
 } catch (e: Exception) {

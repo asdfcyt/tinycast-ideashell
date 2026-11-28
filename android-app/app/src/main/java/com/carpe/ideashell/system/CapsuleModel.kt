@@ -33,6 +33,9 @@ internal enum class CapsuleShown { NONE, RECORDING, PROCESSING, CONFIRM, PENDING
 
 internal class CapsulePalette(dark: Boolean) {
     val bg = if (dark) 0xF01C1C1E.toInt() else 0xF7FFFFFF.toInt()
+
+    /** 回执卡片的「纸」：比普通面板略暖一点 */
+    val paper = if (dark) 0xF0211E1B.toInt() else 0xF7FBF4E8.toInt()
     val stroke = if (dark) 0x26FFFFFF else 0x1F000000
     val text = if (dark) 0xFFFFFFFF.toInt() else 0xFF1C1C1E.toInt()
     val accentSoft = if (dark) 0xFFFFB48A.toInt() else 0xFFC4561F.toInt()
