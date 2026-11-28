@@ -199,7 +199,7 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
     wave = null
     timerText = null
     stopTick()
-    val maxWidth = minOf(dp(330), resources.displayMetrics.widthPixels - dp(20))
+    val maxWidth = minOf(dp(CARD_DP), resources.displayMetrics.widthPixels - dp(20))
     val card = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(14), dp(14), dp(10))
@@ -409,6 +409,7 @@ internal fun VoiceCapsuleService.renderPending(note: String?) {
         val intent = draft.intent
         val whenText = if (draft.mode == CapsuleMode.TODO && intent != null) scheduleText(intent.date, intent.time) else ""
         val box = FrameLayout(this).apply {
+            minimumWidth = dp(PRINT_PANEL_DP)
             background = paperBackground()
             isClickable = true
             pressable()
@@ -507,10 +508,10 @@ internal fun VoiceCapsuleService.showSaved(items: List<CapsuleSaved>, note: Stri
         ).apply { marginEnd = dp(8) })
         box.addView(
             label(item.text.take(60), 15f).apply {
-                maxWidth = dp(210)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
         val undo = item.undo
         if (undo != null) {
@@ -599,10 +600,9 @@ internal fun VoiceCapsuleService.showMessage(message: String, error: Boolean, du
         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
     ).apply { marginEnd = dp(8) })
     box.addView(label(message, 15f).apply {
-        maxWidth = dp(230)
         maxLines = 3
         ellipsize = TextUtils.TruncateAt.END
-    })
+    }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     addSmall(box)
     recenter()
     col.setOnClickListener { dismissWithSlide() }

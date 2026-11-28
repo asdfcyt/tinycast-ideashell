@@ -281,7 +281,7 @@ private fun VoiceCapsuleService.buildBody(raw: String): LinearLayout {
     val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
     if (lines.isEmpty()) return body
-    val maxText = dp(262)
+    val maxText = dp(CARD_DP - 24)
     fun add(v: View, top: Int = 6) = body.addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         if (body.childCount > 0) topMargin = dp(top)
     })
@@ -349,7 +349,7 @@ private fun VoiceCapsuleService.hitRow(tag: String, title: String, sub: String, 
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(8), dp(4), dp(8))
         // 定宽：不然标题一长，整张卡片会被撑到整个屏幕宽
-        layoutParams = LinearLayout.LayoutParams(dp(262), LinearLayout.LayoutParams.WRAP_CONTENT)
+        layoutParams = LinearLayout.LayoutParams(dp(CARD_DP - 24), LinearLayout.LayoutParams.WRAP_CONTENT)
         pressable()
         setOnClickListener { onClick() }
         addView(chip(tag).apply { minWidth = dp(34); gravity = Gravity.CENTER }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
@@ -447,7 +447,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
         background = bg
         setPadding(dp(16), dp(10), dp(8), dp(16))
         // 不要投影：纸直接贴在屏幕上，靠描边分开（投影在深色页面上会变成一团黑）
-        minimumWidth = dp(232)
+        minimumWidth = minOf(dp(CARD_DP), resources.displayMetrics.widthPixels - dp(20))
     }
 
     // 顶部：标签 + 进度 / 回执时间 + 钉住 / 关闭
@@ -827,16 +827,16 @@ internal fun VoiceCapsuleService.beginPendingTurn(v: AnswerCardViews, question: 
     val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     box.addView(
         DashedLine(this, ColorUtils.setAlphaComponent(RP.ink, 90), vertical = false, dash = 1.5f, gap = 3f),
-        LinearLayout.LayoutParams(dp(262), dp(10)).apply { topMargin = dp(8) },
+        LinearLayout.LayoutParams(dp(CARD_DP - 24), dp(10)).apply { topMargin = dp(8) },
     )
     val qRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP; setPadding(0, dp(4), 0, 0) }
     qRow.addView(text("追问", 11f, bold = true, color = RP.accent).apply { setPadding(0, dp(2), dp(8), 0) })
-    val q = text(question ?: "正在听…", 13.5f, color = subColor()).apply { maxWidth = dp(262) - dp(40) }
+    val q = text(question ?: "正在听…", 13.5f, color = subColor()).apply { maxWidth = dp(CARD_DP - 24) - dp(40) }
     qRow.addView(q)
     box.addView(qRow)
     val live = text("", 14f).apply {
         visibility = View.GONE
-        maxWidth = dp(262)
+        maxWidth = dp(CARD_DP - 24)
         maxLines = 4
         ellipsize = TextUtils.TruncateAt.END
         setPadding(0, dp(4), 0, 0)
@@ -971,7 +971,7 @@ private fun VoiceCapsuleService.addChips(v: AnswerCardViews, suggest: List<Strin
                 setTextColor(RP.ink)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 maxLines = 1
-                maxWidth = dp(262)
+                maxWidth = dp(CARD_DP - 24)
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(11), dp(6), dp(11), dp(6))
                 background = GradientDrawable().apply {
@@ -985,7 +985,7 @@ private fun VoiceCapsuleService.addChips(v: AnswerCardViews, suggest: List<Strin
             },
         )
     }
-    box.addView(flow, LinearLayout.LayoutParams(dp(262), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+    box.addView(flow, LinearLayout.LayoutParams(dp(CARD_DP - 24), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
     v.inner.addView(box)
     v.chips = box
 }

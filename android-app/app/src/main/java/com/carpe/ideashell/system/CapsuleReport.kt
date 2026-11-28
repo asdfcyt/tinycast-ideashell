@@ -45,7 +45,7 @@ internal fun VoiceCapsuleService.renderReport() {
     val initial = lastKinds.orEmpty().split(',').filter { it.isNotBlank() }
     var picked = initial.toSet()
     val already = container.intentCases.contains(raw)
-    val width = minOf(dp(330), resources.displayMetrics.widthPixels - dp(20))
+    val width = minOf(dp(CARD_DP), resources.displayMetrics.widthPixels - dp(20))
     val card = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(14), dp(14), dp(18))

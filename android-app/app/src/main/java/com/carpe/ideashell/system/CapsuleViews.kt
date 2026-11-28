@@ -36,6 +36,7 @@ internal const val WAVE_MAX_DP = 84
 internal fun VoiceCapsuleService.smallPill(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.HORIZONTAL
     gravity = Gravity.CENTER_VERTICAL
+    minimumWidth = dp(PRINT_PANEL_DP)
     background = paperBackground()
     setPadding(dp(14), dp(9), dp(12), dp(9) + PAPER_TEETH_DP.let { dp(it) })
 }
