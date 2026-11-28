@@ -1,168 +1,157 @@
 package com.carpe.ideashell.system
 
 import android.animation.ValueAnimator
+import android.content.Context
 import android.graphics.Canvas
-import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.drawable.Drawable
+import android.view.Gravity
 import android.view.View
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 
 /**
- * 出票：录音 / 整理的时候，面板是一台小票机——顶上一条墨色的出纸口，纸从口里往下吐，
- * 说完、整理完，这张票就是后面的确认卡片 / 回答。
+ * 出票：录音 / 整理的时候，面板还是那张回执纸，只是纸底边多了一道橙色的「印字头」一直在打印，
+ * 纸随录音一点点往下长；整理时文字一行行打出来。说完、整理完，这张票就是后面的确认卡片 / 回答。
  */
-internal const val PRINTER_SLOT_DP = 12
-internal const val PRINTER_INSET_DP = 8
-internal const val PRINTER_MARGIN_END_DP = 12
+internal const val PRINT_FEED_DP = 12
 
-/** 吐出来的纸：从出纸口中线往下 [feed]（0..1）那么长，底边是锯齿 */
-internal class PrinterPaper(
-    fill: Int,
-    stroke: Int,
-    private val inset: Float,
-    private val slotH: Float,
-    private val teethW: Float,
-    private val teethH: Float,
-    strokePx: Float,
-) : Drawable() {
-    private val path = Path()
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = fill }
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = strokePx; color = stroke }
+/** 外壳现在是不是在「出票」（录音 / 整理中） */
+internal const val PRINTING_TAG = "printing"
 
-    var feed = 1f
-        set(v) {
-            val nv = v.coerceIn(0f, 1f)
-            if (field == nv) return
-            field = nv
-            rebuild()
-            invalidateSelf()
-        }
-
-    override fun onBoundsChange(bounds: Rect) = rebuild()
-
-    private fun rebuild() {
-        path.reset()
-        val b = bounds
-        if (b.isEmpty) return
-        val l = b.left + inset
-        val r = b.right - inset
-        val top = b.top + slotH / 2
-        val full = b.bottom.toFloat()
-        val bt = top + (full - top) * feed
-        if (bt - top < teethH) return
-        val base = bt - teethH
-        path.moveTo(l, top)
-        path.lineTo(r, top)
-        path.lineTo(r, base)
-        val n = ((r - l) / teethW).toInt().coerceAtLeast(1)
-        val w = (r - l) / n
-        for (i in 0 until n) {
-            val x0 = r - i * w
-            path.lineTo(x0 - w / 2, bt)
-            path.lineTo(x0 - w, base)
-        }
-        path.close()
+/** 纸底边（锯齿上面）的印字头：一道橙色细线，一团亮光在上面来回扫 */
+internal class PrintHead(context: Context, private val accent: Int) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val glow = Paint()
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+    private val blob = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var t = 0f
+    private val sweep = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 1100
+        repeatMode = ValueAnimator.REVERSE
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = AccelerateDecelerateInterpolator()
+        addUpdateListener { t = it.animatedValue as Float; invalidate() }
     }
 
-    override fun draw(canvas: Canvas) {
-        if (path.isEmpty) return
-        canvas.drawPath(path, fillPaint)
-        canvas.drawPath(path, strokePaint)
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        glow.shader = LinearGradient(0f, 0f, 0f, h - 2 * density, 0x00000000 or (accent and 0x00FFFFFF), (accent and 0x00FFFFFF) or 0x55000000, Shader.TileMode.CLAMP)
     }
 
-    override fun setAlpha(alpha: Int) {}
-    override fun setColorFilter(colorFilter: ColorFilter?) {}
-    @Suppress("OVERRIDE_DEPRECATION")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        sweep.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        sweep.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val lh = 2 * density
+        canvas.drawRect(0f, 0f, w, h - lh, glow)
+        canvas.drawRect(0f, h - lh, w, h, line)
+        // 亮光：一小段更亮的光带在线上来回扫
+        val bw = 46 * density
+        val x = (w - bw) * t
+        blob.shader = LinearGradient(x, 0f, x + bw, 0f, intArrayOf(0x00FFD9BF, 0xE6FFD9BF.toInt(), 0x00FFD9BF), null, Shader.TileMode.CLAMP)
+        canvas.drawRect(x, h - lh - 1.5f * density, x + bw, h, blob)
+    }
 }
 
-/** 出纸口：画在最上层，盖住纸的上沿，下面一小段阴影落在纸上 */
-internal class PrinterSlot(private val ink: Int, private val slotH: Float, private val density: Float) : Drawable() {
-    private val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = ink }
-    private val slit = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = 0xCC000000.toInt() }
-    private val shine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = 0x22FFFFFF }
-    private val shade = Paint()
-
-    override fun onBoundsChange(bounds: Rect) {
-        shade.shader = LinearGradient(
-            0f, bounds.top + slotH, 0f, bounds.top + slotH + 5 * density,
-            0x33000000, 0x00000000, Shader.TileMode.CLAMP,
-        )
+/** 整理中一行行「打」出来的占位文字：从左往右打出一行，再下一行；纸随着行数往下长 */
+internal class PrintLines(context: Context, private val ink: Int) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val widths = floatArrayOf(0.92f, 0.62f, 0.78f)
+    private val lineH = 8 * density
+    private val gap = 9 * density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (ink and 0x00FFFFFF) or 0x24000000 }
+    private var p = 0f // 0..widths.size：整数部分是已打完的行数，小数部分是正在打的这行的进度
+    private var shown = 0
+    private val anim = ValueAnimator.ofFloat(0f, widths.size.toFloat()).apply {
+        duration = 2100
+        interpolator = LinearInterpolator()
+        startDelay = 150
+        addUpdateListener {
+            p = it.animatedValue as Float
+            val n = kotlin.math.ceil(p.toDouble()).toInt().coerceAtMost(widths.size)
+            if (n != shown) {
+                shown = n
+                requestLayout()
+            }
+            invalidate()
+        }
     }
 
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        val l = b.left.toFloat()
-        val r = b.right.toFloat()
-        val t = b.top.toFloat()
-        // 纸上的阴影（比出纸口窄一点）
-        canvas.drawRect(l + slotH / 2, t + slotH, r - slotH / 2, t + slotH + 5 * density, shade)
-        // 机身
-        canvas.drawRoundRect(RectF(l, t, r, t + slotH), slotH / 2, slotH / 2, body)
-        // 高光
-        canvas.drawRoundRect(RectF(l + slotH / 2, t + 1.5f * density, r - slotH / 2, t + 3.5f * density), density, density, shine)
-        // 出纸缝
-        val sy = t + slotH * 0.62f
-        canvas.drawRoundRect(RectF(l + slotH * 0.6f, sy - density, r - slotH * 0.6f, sy + density), density, density, slit)
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        anim.start()
     }
 
-    override fun setAlpha(alpha: Int) {}
-    override fun setColorFilter(colorFilter: ColorFilter?) {}
-    @Suppress("OVERRIDE_DEPRECATION")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    override fun onDetachedFromWindow() {
+        anim.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val h = if (shown == 0) 0f else shown * lineH + shown * gap
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), h.toInt())
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        for (i in 0 until shown) {
+            val f = (p - i).coerceIn(0f, 1f)
+            val top = gap + i * (lineH + gap)
+            canvas.drawRoundRect(RectF(0f, top, w * widths[i] * f, top + lineH), lineH / 2, lineH / 2, paint)
+        }
+    }
 }
-
-/** 面板外壳现在是不是小票机的样子 */
-internal fun android.widget.FrameLayout.isPrinting(): Boolean = background is PrinterPaper
 
 /**
- * 把主面板外壳切成「小票机」或「普通回执纸」。
- * 外壳比内容多出：左右各一点（纸比出纸口窄）、顶上一条出纸口、右边留一点空（机器不贴屏幕边）。
+ * 出票面板：内容下面垫一段「还没吐出来的纸」，录音时这段纸慢慢变长（[feed]），底边贴一道印字头。
+ * [first]：刚开始出票，内容从上面滑进来；换内容只是往下走一小段。
  */
-internal fun VoiceCapsuleService.applyPrinting(on: Boolean) {
-    val s = surface ?: return
-    if (on == s.isPrinting()) return
-    val lp = s.layoutParams as? LinearLayout.LayoutParams
-    if (on) {
-        s.background = PrinterPaper(
-            pal.bg, pal.stroke, dp(PRINTER_INSET_DP).toFloat(), dp(PRINTER_SLOT_DP).toFloat(),
-            dp(10).toFloat(), dp(PAPER_TEETH_DP).toFloat(), dp(1).toFloat(),
-        )
-        s.foreground = PrinterSlot(pal.text, dp(PRINTER_SLOT_DP).toFloat(), resources.displayMetrics.density)
-        s.setPadding(dp(PRINTER_INSET_DP), dp(PRINTER_SLOT_DP), dp(PRINTER_INSET_DP), dp(PAPER_TEETH_DP))
-        lp?.marginEnd = dp(PRINTER_MARGIN_END_DP)
-    } else {
-        s.background = paperBackground()
-        s.foreground = null
-        s.setPadding(0, 0, 0, dp(PAPER_TEETH_DP))
-        lp?.marginEnd = 0
+internal fun VoiceCapsuleService.printSheet(content: View, feed: Boolean, first: Boolean): View {
+    val spacer = View(this)
+    val sheet = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(content)
+        addView(spacer, LinearLayout.LayoutParams(1, if (feed) 0 else dp(PRINT_FEED_DP)))
     }
-    s.layoutParams = lp
+    if (feed) {
+        val a = ValueAnimator.ofInt(0, dp(PRINT_FEED_DP)).apply {
+            duration = 3800
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                spacer.layoutParams = spacer.layoutParams.apply { height = it.animatedValue as Int }
+            }
+        }
+        sheet.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = a.start()
+            override fun onViewDetachedFromWindow(v: View) = a.cancel()
+        })
+    }
+    // 内容像纸一样从上面带着往下走一点
+    val travel = if (first) dp(24).toFloat() else dp(10).toFloat()
+    content.translationY = -travel
+    content.animate().translationY(0f).setDuration(if (first) 420 else 240)
+        .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
+    return sheet
 }
 
-/** 新面板进来时的「吐纸」动画：刚开始出票（[first]）纸从出纸口慢慢吐长；换内容只是纸往下走一小段 */
-internal fun VoiceCapsuleService.feedPaper(content: View, first: Boolean) {
-    val s = surface ?: return
-    val paper = s.background as? PrinterPaper ?: return
-    val travel = if (first) dp(56).toFloat() else dp(12).toFloat()
-    if (first) paper.feed = 0f
-    content.translationY = -travel
-    ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = if (first) 460 else 220
-        interpolator = DecelerateInterpolator(1.8f)
-        addUpdateListener {
-            val f = it.animatedValue as Float
-            if (first) paper.feed = f
-            content.translationY = -travel * (1f - f)
-        }
-        start()
-    }
+internal fun VoiceCapsuleService.printHead(): PrintHead = PrintHead(this, CAPSULE_ACCENT)
+
+internal fun VoiceCapsuleService.addPrintHead(surface: FrameLayout) {
+    surface.addView(
+        printHead(),
+        FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(10), Gravity.BOTTOM),
+    )
 }

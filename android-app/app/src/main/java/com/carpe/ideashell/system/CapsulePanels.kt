@@ -153,7 +153,19 @@ internal fun VoiceCapsuleService.renderProcessing() {
             }
         },
     )
-    swap(row)
+    // 整理中：下面一行行「打」出占位文字，纸跟着变长
+    val box = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(row)
+        addView(
+            PrintLines(this@renderProcessing, pal.text),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(18)
+                marginEnd = dp(30)
+            },
+        )
+    }
+    swap(box)
 }
 
 /** 确认卡片：整理后的文字可直接改，类型可点着切换，底部 放弃 / 重新说 / 保存 */
