@@ -31,6 +31,8 @@ data class IntentCase(
     val expect: String,
     val ctxRaw: String? = null,
     val ctxResult: String? = null,
+    /** 我真正想要的是什么（判错了反馈时写的补充说明；回归失败时显示出来提醒自己） */
+    val note: String? = null,
 )
 
 /** 自己攒的样本（语音历史里点「加入回归集」）：存在应用私有目录，可以复制出来合进代码里的内置样本 */
@@ -42,10 +44,14 @@ class IntentCases(context: Context) {
 
     /** 同一句话只留最新一条 */
     @Synchronized
-    fun add(raw: String, expect: String) {
-        val next = _state.value.filterNot { it.raw == raw } + IntentCase(raw, expect)
+    fun add(raw: String, expect: String, note: String? = null, ctxRaw: String? = null, ctxResult: String? = null) {
+        val next = _state.value.filterNot { it.raw == raw } +
+            IntentCase(raw, expect, ctxRaw?.takeIf { it.isNotBlank() }, ctxResult?.takeIf { ctxRaw?.isNotBlank() == true && it.isNotBlank() }, note?.trim()?.takeIf { it.isNotEmpty() })
         publish(next)
     }
+
+    /** 这句话是不是已经在回归集里（内置的或自己加的） */
+    fun contains(raw: String): Boolean = _state.value.any { it.raw == raw } || IntentSeeds.cases.any { it.raw == raw }
 
     @Synchronized
     fun remove(raw: String) = publish(_state.value.filterNot { it.raw == raw })
@@ -111,6 +117,8 @@ object IntentSeeds {
         c("半小时后提醒我关火", "todo"),
         c("提醒我明天去查一下报销流程", "todo"),
         c("明天上午九点开周会，然后下午三点去取快递，还有每周五要交周报", "todo,todo,todo"),
+        c("今天还有哪些快递没取，然后今晚十点二十五分提醒我去取", "answer"),
+        c("看看新通知里有没有验证码，有的话帮我复制", "answer"),
         c("周五前把报告交了，另外帮我查一下报告模板", "answer,todo"),
         c("帮我查一下格雷厄姆的安全边际是什么意思", "answer"),
         c("帮我分析一下我这三个月的笔记，我最近在关注什么", "answer"),
@@ -169,6 +177,7 @@ object IntentSeeds {
         IntentCase("哪个最花时间", "answer", "我昨天做了哪些事情", "回答：昨天完成 3 项待办（写方案、整理笔记、回邮件），专注 2 小时"),
         IntentCase("再推迟一天", "edit:edit", "把交周报那个推迟到周五", "改待办「周报」（2026-11-27）"),
         IntentCase("那个也完成", "edit:complete", "开会那个待办已经做完了", "完成待办「开会」"),
+        IntentCase("这些晚上十点半提醒我去取", "answer", "今天还有哪些快递没取", "回答：还有 2 个快递没取：菜鸟驿站 取件码 8-2-1034；丰巢柜 取件码 662190"),
     )
 }
 

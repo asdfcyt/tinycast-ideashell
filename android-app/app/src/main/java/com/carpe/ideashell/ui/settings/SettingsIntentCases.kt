@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -105,6 +106,9 @@ internal fun IntentRegressionSection() {
                         Text("接在「${o.case.ctxRaw}」之后", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text("应为：" + IntentKinds.labels(o.case.expect), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    if (!o.case.note.isNullOrBlank()) {
+                        Text("我想要的：" + o.case.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Text(
                         if (o.error != null && o.actual == null) o.error else "实际：" + IntentKinds.labels(o.actual.orEmpty()),
                         style = MaterialTheme.typography.bodySmall,
@@ -127,6 +131,7 @@ internal fun AddIntentCaseDialog(raw: String, kinds: String?, onDismiss: () -> U
     val container = (context.applicationContext as IdeashellApp).container
     val initial = kinds.orEmpty().split(',').filter { it.isNotBlank() }
     var picked by remember { mutableStateOf(initial.toSet()) }
+    var note by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("这句话应该是") },
@@ -142,6 +147,12 @@ internal fun AddIntentCaseDialog(raw: String, kinds: String?, onDismiss: () -> U
                         )
                     }
                 }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("我真正想要的（可不写）") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         },
         confirmButton = {
@@ -150,7 +161,7 @@ internal fun AddIntentCaseDialog(raw: String, kinds: String?, onDismiss: () -> U
                 onClick = {
                     // 没改动：沿用原来的（保留「两个待办」这种重复项）；改过了就按挑的来
                     val expect = if (picked == initial.toSet()) initial.sorted().joinToString(",") else picked.sorted().joinToString(",")
-                    container.intentCases.add(raw, expect)
+                    container.intentCases.add(raw, expect, note)
                     toastText(context, "已加入回归集")
                     onDismiss()
                 },

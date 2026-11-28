@@ -107,7 +107,7 @@ internal object AssistantTools {
         ),
         VoiceAgent.tool(
             "create_todo",
-            "新建一条待办。普通的「提醒我……」系统会直接处理，不用它；只有内容来自你读到的通知 / 屏幕、需要你整理后再记（「把这条消息提醒我回复」「这个取件码明天提醒我去取」）时才用。content 写成一句完整的待办（含对象和要点）；date yyyy-MM-dd 和 time HH:mm 可选，没说时间就不填。",
+            "新建一条待办。普通的「提醒我……」系统会直接处理，不用它；只有内容来自你读到的通知 / 屏幕、需要你整理后再记（「把这条消息提醒我回复」「这个取件码明天提醒我去取」）时才用。content 写成一句脱离通知也能照着办的完整待办：含对象和要点；快递 / 取餐类必须带上取件点（驿站 / 柜机 + 地址）和取件码，多个包裹合并成一条逐个列出；通知里没有的信息不要编。date yyyy-MM-dd 和 time HH:mm 可选，没说时间就不填。",
             props = {
                 putJsonObject("content") { put("type", "string") }
                 putJsonObject("date") { put("type", "string") }
@@ -588,7 +588,7 @@ internal object AssistantTools {
         return list.joinToString("\n") { n ->
             val ago = ((now - n.at) / 60_000L).toInt().let { if (it < 1) "刚刚" else if (it < 60) "${it}分钟前" else "${it / 60}小时前" }
             val who = if (n.title.isNotEmpty()) n.title + "：" else ""
-            "[${n.id}] $ago｜${n.app}｜$who${n.text.replace('\n', ' ').take(160)}" + (if (n.codes.isNotEmpty()) "  ⟨" + n.codes.joinToString("、") + "⟩" else "")
+            "[${n.id}] $ago｜${n.app}｜$who${n.text.replace('\n', ' ').take(240)}" + (if (n.codes.isNotEmpty()) "  ⟨" + n.codes.joinToString("、") + "⟩" else "")
         }
     }
 

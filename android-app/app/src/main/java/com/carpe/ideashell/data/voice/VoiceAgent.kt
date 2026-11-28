@@ -36,7 +36,14 @@ object VoiceAgent {
     private const val MAX_HITS = 12
 
     /** [text] 是回答；[hits] 是查数据时碰到的待办 / 笔记，卡片上可点开 */
-    class Answer(val text: String, val hits: List<VoiceSearch.Hit>, val actions: List<String> = emptyList(), val steps: List<VoiceSearch.Step> = emptyList())
+    class Answer(
+        val text: String,
+        val hits: List<VoiceSearch.Hit>,
+        val actions: List<String> = emptyList(),
+        val steps: List<VoiceSearch.Step> = emptyList(),
+        /** 助手猜用户接着会说的话（最多 3 句） */
+        val suggest: List<String> = emptyList(),
+    )
 
     /** 工具开始执行时给界面看的一句进度（「正在联网搜索…」） */
     private fun progressText(names: List<String>): String {
@@ -94,7 +101,7 @@ object VoiceAgent {
             val content = (reply["content"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             if (calls.isEmpty() || last) {
                 if (content.isEmpty()) throw LlmException("没有得到回答")
-                return Answer(clean(content), hits.values.take(MAX_HITS), acts.toList(), steps.toList())
+                return Answer(clean(content), hits.values.take(MAX_HITS), acts.toList(), steps.toList(), suggestionsOf(content))
             }
             // 把这一轮（带 tool_calls）原样放回对话，再逐个执行工具、把结果按 tool_call_id 放回去
             messages += reply
@@ -173,8 +180,21 @@ object VoiceAgent {
         put("content", content)
     }
 
+    private val SUGGEST_LINE = Regex("""(?m)^[ \t]*(?:建议)?追问[:：]([^\n]*)$""")
+    private val SUGGEST_PARTIAL = Regex("""\n[ \t]*追问?$""")
+
+    /** 回答末尾那一行「追问：A｜B｜C」里的追问建议 */
+    private fun suggestionsOf(raw: String): List<String> =
+        SUGGEST_LINE.findAll(raw).lastOrNull()?.groupValues?.get(1).orEmpty()
+            .split('｜', '|', '；', ';')
+            .map { it.trim().trim('「', '」', '"', '。', '？', '?') }
+            .filter { it.length in 2..16 }
+            .distinct().take(3)
+
     /** 回复是给人看的纯文字：去掉模型偶尔带上的 Markdown 标记 */
     private fun clean(text: String): String = text
+        // 末尾的「追问：…」建议行不算回答（流式过程中才写出一半的「追」「追问」也不显示）
+        .let { t -> SUGGEST_LINE.find(t)?.let { t.substring(0, it.range.first) } ?: SUGGEST_PARTIAL.find(t)?.let { t.substring(0, it.range.first) } ?: t }
         .let { t -> Regex("""<\s*[|｜]""").find(t)?.let { t.substring(0, it.range.first) } ?: t } // 流式过程中漏出来的工具调用标记（DSML）不显示
         .replace(Regex("\\*\\*|__|`"), "")
         .replace(Regex("(?m)^#{1,6}\\s*"), "")
@@ -214,6 +234,7 @@ object VoiceAgent {
 - 需要什么查什么，能一次查完的并行调用；不要重复调用同样的工具。
 - 回答是给人在手机卡片 / 锁屏通知里看的（有时还会被念出来）：纯文字、不要 Markdown、不要客套，先说结论，最多 5 行、总共 150 字以内（针对屏幕内容的问题例外，见下）；列条目时用「· 」开头，最多列 5 条，多的说「等 N 项」。
 - 笔记只引用标题和摘要里有的信息；需要细节再用 read_note 读全文。
+- 回答的最后可以另起一行，写「追问：」加 1~3 句用户很可能接着说的话（每句 12 字以内，站在用户的口吻，能直接当指令用，如「明天呢」「提醒我晚上去取」「记成笔记」），句与句之间用「｜」隔开；只有确实有自然的下一步时才写，控制设备 / 一句话就答完的不要写；这一行不算在字数里，也不要提它。
 - 能办的事：start_focus / focus_control（专注计时）、remember / forget（记忆）、create_task / list_tasks / task_control（定时或条件任务）、save_skill / run_skill / delete_skill（快捷指令）、read_screen、read_notifications / open_notification / copy_text / create_todo（通知与待办）、create_note、set_alarm / set_timer / dial / navigate / media_control、set_dnd / set_ringer / set_volume / set_brightness / flashlight / open_app / open_settings / phone_action / toggle_quick_setting（控制手机）、home_list / home_control / home_status / home_mode / home_alerts（家里的米家等智能设备）、web_search（联网搜索）、get_location（我在哪）、list_actions / undo_action（你办过的事 / 撤销）。只有用户明确要求才调用，做完用一句话告诉他结果。
 - 你办过的事都有记录：「你刚才做了什么」「你都帮我办了什么」用 list_actions；「撤销」「撤回刚才那个」「刚才那个不要了」「还原」用 undo_action（不带 id = 撤销最近一条能撤销的，带 id 撤销指定的）；用户指的明显是更早的某件事时，先 list_actions 找到它的 id。撤销不了的（闹钟 / 笔记 / 触发场景等）如实说明，并告诉他怎么手动处理。
 - 控制家里的设备时：先 home_list 找到 entity_id（带房间 / 设备名关键词），再 home_control；「所有灯」这类批量要求用 domain（+ area）一次完成；结果如实转述（离线 / 没找到 / 连不上就直说），不要假装办成；门锁、报警、摄像头不能控制。
@@ -226,7 +247,7 @@ object VoiceAgent {
 - 针对屏幕内容的提问（总结 / 解释 / 翻译 / 判断对不对 / 顺带介绍里面提到的人物或概念）：你自己直接答，不要说做不到、也不要建议他去问别的 AI。先 read_screen，依据屏幕内容并结合你自己的知识作答；这类回答可以展开一些：最多 10 行、总共 320 字以内，先说结论。屏幕内容读不到时，把 read_screen 说的原因告诉用户，不要编造页面内容。
 - 「今天的第一个任务」= list_todos(today) 里**计划日期是今天**的未完成待办中时间最靠前的一条（没有时间的排在有时间的后面；已逾期的不算今天）；「接下来要做的」同理。要对某个任务开始专注，先 list_todos 找到它，再用它的 id 调 start_focus。
 - 通知：「有什么新通知」「谁找我」「微信说了什么」「快递到了吗」「验证码 / 取件码是多少」用 read_notifications（可带 app / keyword）；按通知回答，标了 ⟨验证码 …⟩ / ⟨取件码 …⟩ 的直接念出数字；用户要复制就用 copy_text；要「打开这条 / 回复他」用 open_notification（id 取自编号）。用户说「这条消息 / 这条通知」指最近一条相关通知。只总结内容，不要替用户回复别人，也不要念出与问题无关的通知。工具提示没开权限时，如实告诉他去哪里开。
-- 把通知 / 屏幕上读到的事记成待办（「把这条消息提醒我回复」「取件码明天提醒我去取」）用 create_todo：先读通知或屏幕，再把对象和要点写成一句完整的待办；用户说了时间才填 date / time。普通的「提醒我……」系统直接处理。你不能修改 / 删除待办，也不能改 / 删已有笔记；用户要改待办，告诉他直接说「把……改到……」即可。
+- 把通知 / 屏幕上读到的事记成待办（「把这条消息提醒我回复」「取件码明天提醒我去取」）用 create_todo：先读通知或屏幕，再把对象和要点写成一句完整的待办；用户说了时间才填 date / time。待办要**脱离通知也能照着办**：快递 / 取餐 / 取货类必须带上取件点（驿站 / 柜机 / 店名 + 地址）和取件码，如「去菜鸟驿站（XX小区南门）取快递：取件码 8-2-1034；顺丰：取件码 6621」；约人 / 回消息要带上对方是谁和事由。通知里没写的信息不要编，写「取件点未知」。「还有哪些快递没取，晚上十点提醒我去取」这类先查后记的请求：先 read_notifications（keyword 取「取件」或「快递」，minutes 取 1440）查出还没取的，再把所有没取的合并成**一条**待办（逐个列出取件点 + 取件码）；已经显示「已签收 / 已取件」的不算没取；没查到就如实说，不要建空待办。普通的「提醒我……」系统直接处理。你不能修改 / 删除待办，也不能改 / 删已有笔记；用户要改待办，告诉他直接说「把……改到……」即可。
 
 当前信息：
 现在是 $today ${weekday(today)} ${"%02d:%02d".format(now.hour, now.minute)}。日期对照：$calendar。$memoryText$skillsText$homeText$placeText

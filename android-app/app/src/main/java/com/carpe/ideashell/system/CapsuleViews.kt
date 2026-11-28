@@ -34,21 +34,88 @@ internal const val WAVE_MAX_DP = 132
 private const val GROW_MS = 8000L
 
 
+/** 小纸条：保存结果 / 提示 / 倒计时用的一小条回执（底边是撕口的锯齿，所以底部多留一点空） */
 internal fun VoiceCapsuleService.smallPill(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.HORIZONTAL
     gravity = Gravity.CENTER_VERTICAL
-    background = capsuleBackground(22)
-    setPadding(dp(16), dp(9), dp(14), dp(9))
-    elevation = dp(8).toFloat()
+    background = paperBackground()
+    setPadding(dp(14), dp(9), dp(12), dp(9) + PAPER_TEETH_DP.let { dp(it) })
 }
 
-internal fun VoiceCapsuleService.capsuleBackground(radiusDp: Int): GradientDrawable {
-    val r = dp(radiusDp).toFloat()
-    return GradientDrawable().apply {
-        setColor(pal.bg)
-        setStroke(dp(1), pal.stroke)
-        // 左边圆头，右边贴屏幕边缘
-        cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+/** 锯齿高度（dp） */
+internal const val PAPER_TEETH_DP = 4
+
+/** 回执纸：左上一点点圆角、右边贴屏幕边、底边锯齿；没有投影，靠细描边和背景分开 */
+internal fun VoiceCapsuleService.paperBackground(): ReceiptBackground =
+    ReceiptBackground(pal.bg, pal.stroke, pal.accentSoft, dp(4).toFloat(), dp(1).toFloat(), 0f, dp(10).toFloat(), dp(PAPER_TEETH_DP).toFloat())
+
+/** 墨色底的小票头标签（「助手」「确认」「撤销」这类类别名） */
+internal fun VoiceCapsuleService.inkTag(value: String): TextView = TextView(this).apply {
+    text = value
+    setTextColor(pal.paper)
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+    typeface = Typeface.DEFAULT_BOLD
+    maxLines = 1
+    setPadding(dp(8), dp(2), dp(8), dp(2))
+    background = GradientDrawable().apply { setColor(pal.text); cornerRadius = dp(9).toFloat() }
+}
+
+/** 圆形图标按钮（印章）：细描边的圆里一个线条图标 */
+internal fun VoiceCapsuleService.stampButton(icon: Int, desc: String, color: Int = pal.text, sizeDp: Int = 30, onClick: (android.widget.ImageView) -> Unit): android.widget.ImageView =
+    android.widget.ImageView(this).apply {
+        setImageResource(icon)
+        imageTintList = android.content.res.ColorStateList.valueOf(color)
+        contentDescription = desc
+        scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(7), dp(7), dp(7), dp(7))
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.TRANSPARENT)
+            setStroke((resources.displayMetrics.density * 1.5f).toInt().coerceAtLeast(1), (color and 0x00FFFFFF) or 0xB0000000.toInt())
+        }
+        minimumWidth = dp(sizeDp)
+        minimumHeight = dp(sizeDp)
+        pressable()
+        setOnClickListener { onClick(this) }
+    }
+
+/** 自动换行的横排（追问小条 / 类型选择） */
+internal class FlowLayout(context: Context, private val hGap: Int, private val vGap: Int) : android.view.ViewGroup(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val maxW = MeasureSpec.getSize(widthMeasureSpec)
+        var x = 0
+        var y = 0
+        var rowH = 0
+        var usedW = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == GONE) continue
+            measureChild(c, MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST), MeasureSpec.UNSPECIFIED)
+            if (x > 0 && x + c.measuredWidth > maxW) {
+                x = 0; y += rowH + vGap; rowH = 0
+            }
+            x += c.measuredWidth + hGap
+            rowH = maxOf(rowH, c.measuredHeight)
+            usedW = maxOf(usedW, x - hGap)
+        }
+        setMeasuredDimension(if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) maxW else usedW, y + rowH)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val maxW = r - l
+        var x = 0
+        var y = 0
+        var rowH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == GONE) continue
+            if (x > 0 && x + c.measuredWidth > maxW) {
+                x = 0; y += rowH + vGap; rowH = 0
+            }
+            c.layout(x, y, x + c.measuredWidth, y + c.measuredHeight)
+            x += c.measuredWidth + hGap
+            rowH = maxOf(rowH, c.measuredHeight)
+        }
     }
 }
 

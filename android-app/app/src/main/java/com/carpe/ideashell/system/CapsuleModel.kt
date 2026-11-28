@@ -31,17 +31,20 @@ internal fun draftLabel(draft: CapsuleDraft, saved: Boolean = false): String =
 
 internal enum class CapsuleShown { NONE, RECORDING, PROCESSING, CONFIRM, PENDING, MESSAGE }
 
-internal class CapsulePalette(dark: Boolean) {
-    val bg = if (dark) 0xF01C1C1E.toInt() else 0xF7FFFFFF.toInt()
-
-    /** 回执卡片的「纸」：比普通面板略暖一点 */
-    val paper = if (dark) 0xF0211E1B.toInt() else 0xF7FBF4E8.toInt()
-    val stroke = if (dark) 0x26FFFFFF else 0x1F000000
-    val text = if (dark) 0xFFFFFFFF.toInt() else 0xFF1C1C1E.toInt()
-    val accentSoft = if (dark) 0xFFFFB48A.toInt() else 0xFFC4561F.toInt()
-    val chipBg = if (dark) 0x33E8794A else 0x1FE8794A
-    val green = if (dark) 0xFF7BE0A0.toInt() else 0xFF1E9E57.toInt()
-    val error = if (dark) 0xFFFFB4B4.toInt() else 0xFFC62828.toInt()
+/**
+ * 助手所有面板（录音 / 整理 / 确认 / 倒计时 / 保存结果 / 提示 / 回答卡片）共用的「回执纸」配色：
+ * 始终是米黄的纸、深褐的墨（深色模式下纸略暗一点，不刺眼）。
+ */
+internal class CapsulePalette(val dark: Boolean) {
+    val bg = if (dark) 0xFFEDE3D1.toInt() else 0xFFFBF4E8.toInt()
+    val paper = bg
+    val stroke = 0x332A2019
+    val text = 0xFF2A2019.toInt()
+    val textSub = 0xFF6E5F50.toInt()
+    val accentSoft = 0xFFC4561F.toInt()
+    val chipBg = 0x1FE8794A
+    val green = 0xFF2F8A57.toInt()
+    val error = 0xFFC62828.toInt()
 }
 
 /** [undo] 不为空：保存后的小胶囊上带「撤销」（语音完成 / 修改待办时给一次反悔的机会） */

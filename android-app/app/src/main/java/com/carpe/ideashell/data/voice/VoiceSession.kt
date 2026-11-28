@@ -20,7 +20,7 @@ object VoiceSession {
     /** 给刚加进去的那一轮补上更详细的结果（回答的内容、搜到的条数）；找不到对应那一轮就不动 */
     @Synchronized
     fun attach(raw: String, result: String) {
-        turns.lastOrNull { it.raw == raw }?.result = result.take(300)
+        turns.lastOrNull { it.raw == raw }?.result = result.take(500)
     }
 
     @Synchronized
@@ -37,6 +37,6 @@ object VoiceSession {
 
     fun format(list: List<Turn>): String? {
         if (list.isEmpty()) return null
-        return "最近对话（越靠后越新）：\n" + list.joinToString("\n") { "· 我说：${it.raw.take(80)}\n  结果：${it.result.take(300)}" }
+        return "最近对话（越靠后越新）：\n" + list.joinToString("\n") { "· 我说：${it.raw.take(80)}\n  结果：${it.result.take(500)}" }
     }
 }

@@ -233,8 +233,16 @@ internal class ReceiptCard(context: Context, private val onDismiss: () -> Unit) 
 
 /** 内容太高时限制高度、可滚动 */
 internal class MaxHeightScroll(context: Context, private val maxPx: Int) : ScrollView(context) {
+    /** 开始滚动了（外面据此取消「长按」） */
+    var onScrolled: (() -> Unit)? = null
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxPx, MeasureSpec.AT_MOST))
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        if (t != oldt) onScrolled?.invoke()
     }
 }
 
@@ -368,11 +376,35 @@ internal class AnswerCardViews(
     val pin: ImageView,
     val perf: DashedLine,
     val footer: LinearLayout,
+    /** 底部的用法提示（↑ 上滑撕掉 · 长按反馈） */
+    val hint: TextView,
 ) {
     /** 还在生成：关闭卡片要连带放弃这次回答 */
     var streaming = true
     var text = ""
-    var plain = ""
+
+    /** 整张回执的纯文字（复制 / 存笔记用）：第一问 + 每次追问，各打在一起 */
+    val plainParts = ArrayList<String>()
+    val plain: String get() = plainParts.joinToString("\n\n")
+
+    /** 正在填充的容器：第一问是 [inner]，追问是它自己那一段 */
+    var target: LinearLayout = inner
+
+    /** 回执编号（第一问出结果时才定下来）、问了几轮 */
+    var receiptNo = ""
+    var turns = 0
+
+    /** 最近一轮的结果（印章按钮按它来做；追问失败时据此复原） */
+    var lastRes: VoiceSearch.Result? = null
+
+    /** 能撤销的动作：最近一次带动作的那一轮 */
+    var undoable: List<String> = emptyList()
+
+    /** 正在打的追问（录音中 / 整理中 / 生成中）；没有 = null */
+    var pending: PendingTurn? = null
+
+    /** 「接着问」小条 */
+    var chips: View? = null
 
     /** 还没有文字时占位的那一行（转圈 + 「正在思考…」） */
     var waitingText: TextView? = null
@@ -381,6 +413,9 @@ internal class AnswerCardViews(
     /** 钉住：不自动消失 */
     var pinned = false
 }
+
+/** 正在打的一次追问：[q] 是问的话，[live] 是边说边听出来的字，[answer] 是回答填进去的地方 */
+internal class PendingTurn(val box: LinearLayout, val q: TextView, val live: TextView, val answer: LinearLayout)
 
 /** 回执编号：每出一张加一（只是个小仪式感；存在本机，满 9999 回到 1） */
 private fun VoiceCapsuleService.nextReceiptNo(): String {
@@ -405,7 +440,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
     surface = null
     handler.removeCallbacksAndMessages(null)
 
-    RP.dark = pal.bg == CapsulePalette(true).bg
+    RP.dark = pal.dark
     val bg = ReceiptBackground(RP.paper, RP.line, RP.accent, dp(4).toFloat(), dp(1).toFloat(), dp(7).toFloat(), dp(12).toFloat(), dp(5).toFloat())
     val card = ReceiptCard(this) { dismissWithSlide() }.apply {
         orientation = LinearLayout.VERTICAL
@@ -453,6 +488,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
         isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
         addView(inner)
+        onScrolled = { (column as? TearColumn)?.abortLongPress() }
     }
     card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
@@ -464,11 +500,17 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
     )
     val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
     card.addView(footer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2); bottomMargin = dp(2) })
+    val hint = text("↑ 上滑撕掉 · 长按反馈判错", 10.5f, color = subColor()).apply {
+        visibility = View.GONE
+        alpha = 0.85f
+        setPadding(dp(2), dp(2), 0, 0)
+    }
+    card.addView(hint, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     card.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         bg.notchY = if (perf.visibility == View.VISIBLE) perf.top + perf.height / 2f else -1f
     }
 
-    val views = AnswerCardViews(card, chipView, status, scroll, inner, bg, pin, perf, footer)
+    val views = AnswerCardViews(card, chipView, status, scroll, inner, bg, pin, perf, footer, hint)
     views.streaming = streaming
     pin.setOnClickListener {
         views.pinned = !views.pinned
@@ -486,6 +528,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
     addSmall(card)
     recenter()
     answerCard = views
+    thread = views
     return views
 }
 
@@ -510,9 +553,11 @@ private fun VoiceCapsuleService.iconButton(res: Int, desc: String, color: Int): 
 
 /**
  * 「按住追问」：墨色实心的小药丸（像盖章，微微歪一点）。按下就在这张卡片上开始录音——药丸变红、里面是声波、写着「松手发送」，
- * 松手就发送；按得太短（不到半秒）当作误触，取消并提示。药丸本身一直在，所以手指不会因为界面换了而丢事件。
+ * 同时回执末尾先打出一行「追问 · 正在听…」，边说边把听到的字显示在下面；松手就发送（回执上变成「整理中」，答案接着往下打）；
+ * 按得太短（不到半秒）当作误触，取消并提示。药丸本身一直在，所以手指不会因为界面换了而丢事件。
  */
-private fun VoiceCapsuleService.holdAskButton(footer: LinearLayout, onShortPress: () -> Unit): LinearLayout {
+private fun VoiceCapsuleService.holdAskButton(v: AnswerCardViews, onShortPress: () -> Unit): LinearLayout {
+    val footer = v.footer
     val paper = ColorStateList.valueOf(RP.paper)
     val mic = ImageView(this).apply { setImageResource(R.drawable.rc_mic); imageTintList = paper }
     val wv = WaveView(this, RP.paper, maxDp = 52).apply { visibility = View.GONE }
@@ -544,9 +589,14 @@ private fun VoiceCapsuleService.holdAskButton(footer: LinearLayout, onShortPress
         wv.visibility = View.VISIBLE
         label.text = "松手发送"
         for (i in 0 until footer.childCount) footer.getChildAt(i).let { if (it !== pill) it.visibility = View.GONE }
+        v.hint.visibility = View.GONE
+        // 回执末尾先打出一行「追问 · 正在听…」，听到的字随后显示在这一行下面
+        val pt = beginPendingTurn(v, null)
+        v.perf.visibility = View.VISIBLE
         wave = wv
         timerText = null
-        liveText = null
+        liveText = pt.live
+        liveShown = ""
         recenter()
     }
 
@@ -558,14 +608,16 @@ private fun VoiceCapsuleService.holdAskButton(footer: LinearLayout, onShortPress
         label.text = text
         for (i in 0 until footer.childCount) footer.getChildAt(i).visibility = View.VISIBLE
         wave = null
+        liveText = null
+        discardPendingTurn(v)
         recenter()
     }
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
-    pill.setOnTouchListener { v, e ->
+    pill.setOnTouchListener { view, e ->
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                v.parent?.requestDisallowInterceptTouchEvent(true) // 别被卡片的「向右滑动收起」抢走
+                view.parent?.requestDisallowInterceptTouchEvent(true) // 别被卡片的「向右滑动收起」/ 「上滑撕掉」抢走
                 downAt = SystemClock.uptimeMillis()
                 handler.removeCallbacksAndMessages(null)
                 exitEditMode()
@@ -575,7 +627,7 @@ private fun VoiceCapsuleService.holdAskButton(footer: LinearLayout, onShortPress
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (recording) {
                 if (e.actionMasked == MotionEvent.ACTION_UP && SystemClock.uptimeMillis() - downAt >= 500) {
-                    onKeyReleased() // 和松开音量键一样：结束录音，进入整理；卡片随后换成「正在整理」
+                    onKeyReleased() // 和松开音量键一样：结束录音，进入整理；回执上的追问行变成「整理中」
                 } else {
                     voice?.cancel()
                     stopTick()
@@ -687,9 +739,8 @@ private fun VoiceCapsuleService.stepsBlock(res: VoiceSearch.Result): LinearLayou
     return box
 }
 
-/** 回答要开始了：先滑出一张空卡片，里面转圈 +「正在思考…」，生成的文字随后一点点填进去 */
-internal fun VoiceCapsuleService.beginAnswerCard() {
-    val v = attachCard(isAnswer = true, streaming = true)
+/** 转圈 + 文字的占位行（还没有回答时）；接着追问时右边多一个「取消」 */
+private fun VoiceCapsuleService.showSpinner(v: AnswerCardViews, label: String) {
     val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(6), 0, dp(4)) }
     row.addView(
         ProgressBar(this).apply {
@@ -698,10 +749,37 @@ internal fun VoiceCapsuleService.beginAnswerCard() {
         },
         LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(10) },
     )
-    val waiting = text("正在思考…", 14f, color = subColor())
+    val waiting = text(label, 14f, color = subColor())
     row.addView(waiting)
-    v.inner.addView(row)
+    if (v.pending != null) {
+        row.addView(
+            text("取消", 12.5f, color = subColor()).apply {
+                setPadding(dp(14), dp(6), dp(6), dp(6))
+                pressable()
+                setOnClickListener { cancelPendingTurn(v) }
+            },
+        )
+    }
+    v.target.removeAllViews()
+    v.target.addView(row)
     v.waitingText = waiting
+}
+
+/** 回答要开始了：先滑出一张空卡片，里面转圈 +「正在思考…」，生成的文字随后一点点填进去；接着追问时在原来的回执上续打 */
+internal fun VoiceCapsuleService.beginAnswerCard() {
+    val t = activeThread()
+    if (t != null && t.pending != null) {
+        t.streaming = true
+        answerCard = t
+        shown = CapsuleShown.PROCESSING
+        t.footer.visibility = View.GONE
+        t.perf.visibility = View.GONE
+        t.hint.visibility = View.GONE
+        if (t.waitingText == null) showSpinner(t, "正在思考…")
+        return
+    }
+    val v = attachCard(isAnswer = true, streaming = true)
+    showSpinner(v, "正在思考…")
 }
 
 /** 流式：回答的最新全文（主线程） */
@@ -714,8 +792,8 @@ internal fun VoiceCapsuleService.updateAnswerStream(text: String) {
     }
     v.text = text
     v.waitingText = null
-    v.inner.removeAllViews()
-    v.inner.addView(buildBody(text))
+    v.target.removeAllViews()
+    v.target.addView(buildBody(text))
     v.scroll.post { v.scroll.fullScroll(View.FOCUS_DOWN) }
     recenter()
 }
@@ -736,95 +814,212 @@ internal fun VoiceCapsuleService.updateAnswerProgress(text: String) {
     recenter()
 }
 
-/** 回答 / 搜索结果的最终卡片：流式的那张卡片原地补全；没有就新建一张 */
-internal fun VoiceCapsuleService.showAnswerCard(res: VoiceSearch.Result) {
-    val v = answerCard?.takeIf { it.card.parent != null } ?: attachCard(res.isAnswer, streaming = false)
-    val wasPinned = v.pinned
-    v.streaming = false
-    answerCard = null
-    shown = CapsuleShown.MESSAGE
-    handler.removeCallbacksAndMessages(null)
+// ───────────────────────── 接着追问：同一张回执往下续打 ─────────────────────────
+
+/**
+ * 在回执末尾打出一次追问：虚线 + 「追问 · 问的话」；[question] 为 null = 正在听（听到的字显示在下面）；
+ * 不为 null = 问题已经有了（点「接着问」小条），直接进入「正在思考」。
+ */
+internal fun VoiceCapsuleService.beginPendingTurn(v: AnswerCardViews, question: String?): PendingTurn {
+    discardPendingTurn(v)
+    // 「接着问」小条先收起来，答案出来后再换一批
+    v.chips?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    box.addView(
+        DashedLine(this, ColorUtils.setAlphaComponent(RP.ink, 90), vertical = false, dash = 1.5f, gap = 3f),
+        LinearLayout.LayoutParams(dp(262), dp(10)).apply { topMargin = dp(8) },
+    )
+    val qRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP; setPadding(0, dp(4), 0, 0) }
+    qRow.addView(text("追问", 11f, bold = true, color = RP.accent).apply { setPadding(0, dp(2), dp(8), 0) })
+    val q = text(question ?: "正在听…", 13.5f, color = subColor()).apply { maxWidth = dp(262) - dp(40) }
+    qRow.addView(q)
+    box.addView(qRow)
+    val live = text("", 14f).apply {
+        visibility = View.GONE
+        maxWidth = dp(262)
+        maxLines = 4
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(0, dp(4), 0, 0)
+    }
+    box.addView(live)
+    val answer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    box.addView(answer)
+    v.inner.addView(box)
+    val pt = PendingTurn(box, q, live, answer)
+    v.pending = pt
+    v.target = answer
+    if (question != null) showSpinner(v, "正在思考…")
+    v.scroll.post { v.scroll.fullScroll(View.FOCUS_DOWN) }
+    recenter()
+    return pt
+}
+
+/** 放弃这次追问（误触 / 取消 / 失败）：把打了一半的那段擦掉，「接着问」小条放回去 */
+internal fun VoiceCapsuleService.discardPendingTurn(v: AnswerCardViews) {
+    v.pending?.let { v.inner.removeView(it.box) }
+    v.pending = null
+    v.target = v.inner
     v.waitingText = null
-    v.progressFresh = false
-    v.text = res.text
-    v.plain = (res.text + res.hits.filter { it.url != null }.joinToString("") { "\n" + it.title + " " + it.url }).trim()
-    v.chip.text = if (res.isAnswer) "助手" else "搜索结果"
-    // 回执时间（等宽小字）
-    v.status.text = (if (res.isAnswer) "No." + nextReceiptNo() else "搜索") + " · " + nowText()
-    v.status.typeface = Typeface.MONOSPACE
-    v.status.visibility = View.VISIBLE
-    val inner = v.inner
-    inner.removeAllViews()
-    inner.addView(buildBody(res.text))
+    v.chips?.let { if (it.parent == null) v.inner.addView(it) }
+}
 
-    // 过程：助手办这件事的几步（有用到工具时才有）
-    if (res.isAnswer && res.steps.isNotEmpty()) v.card.addView(stepsBlock(res), 1, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+/** 松手后录音在整理（识别 + 分类）：留在这张回执上，追问行变成「整理中」；返回 false = 不是在回执上追问 */
+internal fun VoiceCapsuleService.enterThreadProcessing(): Boolean {
+    val v = activeThread() ?: return false
+    val pt = v.pending ?: return false
+    shown = CapsuleShown.PROCESSING
+    wave = null
+    liveText = null
+    pt.q.text = "听写整理中…"
+    pt.live.visibility = View.GONE
+    v.footer.visibility = View.GONE
+    v.perf.visibility = View.GONE
+    v.hint.visibility = View.GONE
+    if (v.target.childCount == 0) showSpinner(v, "正在思考…")
+    recenter()
+    return true
+}
 
-    fun open(extra: String, value: String) {
-        startActivity(
-            Intent(this, com.carpe.ideashell.ui.MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(extra, value),
-        )
-        dismissWithSlide()
-    }
+/** 识别出了这次追问的原话：写在追问行上 */
+internal fun VoiceCapsuleService.setPendingQuestion(raw: String) {
+    val pt = activeThread()?.pending ?: return
+    pt.q.text = raw
+    pt.live.visibility = View.GONE
+}
 
-    val sources = res.hits.filter { it.url != null }
-    val records = res.hits.filter { it.url == null }
-    fun section(title: String?) {
-        inner.addView(View(this).apply { setBackgroundColor(RP.line) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply { topMargin = dp(10) })
-        if (title != null) inner.addView(text(title, 11f, color = subColor()).apply { setPadding(0, dp(8), 0, 0) })
-    }
-    if (sources.isNotEmpty()) {
-        section("出处")
-        sources.take(4).forEach { hit ->
-            inner.addView(hitRow("来源", hit.title, hit.sub) {
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hit.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                dismissWithSlide()
-            })
-        }
-    }
-    if (records.isNotEmpty()) {
-        section(if (res.isAnswer) "相关记录" else null)
-        records.take(VoiceSearch.MAX_LINES).forEach { hit ->
-            inner.addView(hitRow(if (hit.isNote) "笔记" else "待办", hit.title, hit.sub) {
-                if (hit.isNote) open(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_NOTE, hit.id)
-                else open(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_TASK, hit.id)
-            })
-        }
-        if (res.keyword.isNotBlank() && records.size > VoiceSearch.MAX_LINES) {
-            inner.addView(text("查看全部 ${records.size} 条 ›", 13f, bold = true, color = RP.accent).apply {
-                setPadding(0, dp(8), dp(4), dp(4))
+/** 点「取消」：放弃这次追问，回执恢复成追问之前的样子 */
+private fun VoiceCapsuleService.cancelPendingTurn(v: AnswerCardViews) {
+    voice?.cancel()
+    resultJob?.cancel()
+    stopTick()
+    answerCard = null
+    v.streaming = false
+    discardPendingTurn(v)
+    shown = CapsuleShown.MESSAGE
+    restoreFooter(v)
+    if (!v.pinned) handler.postDelayed({ dismissWithSlide() }, 15_000L)
+    recenter()
+}
+
+private fun VoiceCapsuleService.restoreFooter(v: AnswerCardViews) {
+    v.lastRes?.let { buildFooter(v, it) }
+    v.perf.visibility = View.VISIBLE
+    v.footer.visibility = View.VISIBLE
+}
+
+/** 追问没成功（没听清 / 太短 / 出错）：在回执上用红字说一声，几秒后擦掉，回执恢复原样；返回 false = 不在回执上 */
+internal fun VoiceCapsuleService.failPendingTurn(message: String): Boolean {
+    val v = activeThread() ?: return false
+    val pt = v.pending ?: return false
+    stopTick()
+    wave = null
+    liveText = null
+    answerCard = null
+    v.streaming = false
+    v.waitingText = null
+    pt.live.visibility = View.GONE
+    pt.answer.removeAllViews()
+    pt.q.text = message
+    pt.q.setTextColor(pal.error)
+    shown = CapsuleShown.MESSAGE
+    restoreFooter(v)
+    handler.removeCallbacksAndMessages(null)
+    handler.postDelayed({
+        if (v.pending === pt) discardPendingTurn(v)
+        recenter()
+    }, 2600L)
+    if (!v.pinned) handler.postDelayed({ dismissWithSlide() }, 15_000L)
+    recenter()
+    return true
+}
+
+/** 点「接着问」小条：不用再说一遍，直接把这句话发出去 */
+internal fun VoiceCapsuleService.submitFollowUp(text: String) {
+    val v = activeThread() ?: return
+    if (v.pending != null || v.streaming) return
+    val controller = ensureController()
+    if (controller.phase != com.carpe.ideashell.ui.components.VoicePhase.IDLE) return
+    handler.removeCallbacksAndMessages(null)
+    (application as IdeashellApp).container.speech.stop()
+    stopping = false
+    holdMode = false
+    headless = false
+    drafts.clear()
+    cancelCountdown()
+    shown = CapsuleShown.PROCESSING
+    wave = null
+    liveText = null
+    beginPendingTurn(v, text)
+    v.footer.visibility = View.GONE
+    v.perf.visibility = View.GONE
+    v.hint.visibility = View.GONE
+    controller.submitText(text)
+}
+
+/** 回答下面的「接着问」小条：助手猜你接着会说的话，点一下就发出去 */
+private fun VoiceCapsuleService.addChips(v: AnswerCardViews, suggest: List<String>) {
+    v.chips?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+    v.chips = null
+    if (suggest.isEmpty()) return
+    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, 0) }
+    box.addView(text("接着问", 11f, color = subColor()))
+    val flow = FlowLayout(this, dp(6), dp(6))
+    suggest.forEach { s ->
+        flow.addView(
+            TextView(this).apply {
+                text = s
+                setTextColor(RP.ink)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                maxLines = 1
+                maxWidth = dp(262)
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), ColorUtils.setAlphaComponent(RP.ink, 150))
+                    cornerRadius = dp(15).toFloat()
+                }
+                contentDescription = "接着问：$s"
                 pressable()
-                setOnClickListener { open(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_SEARCH, res.keyword) }
-            })
-        }
+                setOnClickListener { submitFollowUp(s) }
+            },
+        )
     }
+    box.addView(flow, LinearLayout.LayoutParams(dp(262), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+    v.inner.addView(box)
+    v.chips = box
+}
 
-    // 撕口虚线下面的印章：左边「按住追问」，右边几个圆形图标（撤销 / 朗读 / 存笔记 / 复制）
+private fun plainOf(res: VoiceSearch.Result): String =
+    (res.text + res.hits.filter { it.url != null }.joinToString("") { "\n" + it.title + " " + it.url }).trim()
+
+/** 撕口虚线下面的印章：左边「按住追问」，右边几个圆形图标（撤销 / 朗读 / 存笔记 / 复制） */
+private fun VoiceCapsuleService.buildFooter(v: AnswerCardViews, res: VoiceSearch.Result) {
     val footer = v.footer
     footer.removeAllViews()
     fun addTo(view: View, w: Int, h: Int) = footer.addView(view, LinearLayout.LayoutParams(w, h).apply {
         if (footer.childCount > 0) marginStart = dp(5)
     })
     val circle = dp(34)
-    if (res.isAnswer) {
+    if (res.isAnswer || v.turns > 1) {
         // 刚才这一问一答在「最近对话」里，助手接得上；误触（按得太短）时把自动消失的计时接着走
-        val ask = holdAskButton(footer) {
+        val ask = holdAskButton(v) {
             if (!v.pinned) handler.postDelayed({ dismissWithSlide() }, 15_000L)
         }
         addTo(ask, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         (ask.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(3)
     }
-    if (res.actions.isNotEmpty()) {
+    if (v.undoable.isNotEmpty()) {
         addTo(
             roundStamp(R.drawable.rc_undo, "撤销") { b ->
+                val acts = v.undoable
+                v.undoable = emptyList()
                 b.isEnabled = false
                 b.alpha = 0.5f
                 handler.removeCallbacksAndMessages(null)
                 scope.launch {
                     val container = (application as IdeashellApp).container
-                    val out = res.actions.reversed().map { com.carpe.ideashell.data.voice.ActionUndo.undo(container, it) }
+                    val out = acts.reversed().map { com.carpe.ideashell.data.voice.ActionUndo.undo(container, it) }
                     showMessage(out.joinToString("\n"), error = false, durationMs = 4000L)
                 }
             }.apply {
@@ -876,12 +1071,106 @@ internal fun VoiceCapsuleService.showAnswerCard(res: VoiceSearch.Result) {
         },
         circle, circle,
     )
+}
+
+/** 回答 / 搜索结果的最终卡片：流式的那张卡片原地补全；接着追问就在回执末尾续打；都没有就新建一张 */
+internal fun VoiceCapsuleService.showAnswerCard(res: VoiceSearch.Result) {
+    val turn = activeThread()?.takeIf { it.pending != null }
+    val v = turn ?: answerCard?.takeIf { it.card.parent != null } ?: attachCard(res.isAnswer, streaming = false)
+    val pt = if (turn != null && v === turn) v.pending else null
+    val wasPinned = v.pinned
+    v.streaming = false
+    answerCard = null
+    shown = CapsuleShown.MESSAGE
+    handler.removeCallbacksAndMessages(null)
+    v.waitingText = null
+    v.progressFresh = false
+    v.text = res.text
+    v.lastRes = res
+    if (res.actions.isNotEmpty()) v.undoable = res.actions
+    v.turns++
+    val container: LinearLayout
+    if (pt != null) {
+        container = pt.answer
+        pt.live.visibility = View.GONE
+        v.plainParts += "追问：" + pt.q.text + "\n" + plainOf(res)
+        v.status.text = "No." + v.receiptNo + " · 第" + v.turns + "问"
+        v.status.typeface = Typeface.MONOSPACE
+        v.status.visibility = View.VISIBLE
+    } else {
+        container = v.inner
+        v.plainParts.clear()
+        v.plainParts += plainOf(res)
+        v.chip.text = if (res.isAnswer) "助手" else "搜索结果"
+        // 回执时间（等宽小字）
+        v.receiptNo = if (res.isAnswer) nextReceiptNo() else ""
+        v.status.text = (if (res.isAnswer) "No." + v.receiptNo else "搜索") + " · " + nowText()
+        v.status.typeface = Typeface.MONOSPACE
+        v.status.visibility = View.VISIBLE
+    }
+    container.removeAllViews()
+    container.addView(buildBody(res.text))
+
+    // 过程：助手办这件事的几步（有用到工具时才有）
+    if (res.isAnswer && res.steps.isNotEmpty()) {
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        if (pt != null) pt.box.addView(stepsBlock(res), pt.box.indexOfChild(pt.answer), lp) else v.card.addView(stepsBlock(res), 1, lp)
+    }
+
+    fun open(extra: String, value: String) {
+        startActivity(
+            Intent(this, com.carpe.ideashell.ui.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra(extra, value),
+        )
+        dismissWithSlide()
+    }
+
+    val sources = res.hits.filter { it.url != null }
+    val records = res.hits.filter { it.url == null }
+    fun section(title: String?) {
+        container.addView(View(this).apply { setBackgroundColor(RP.line) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply { topMargin = dp(10) })
+        if (title != null) container.addView(text(title, 11f, color = subColor()).apply { setPadding(0, dp(8), 0, 0) })
+    }
+    if (sources.isNotEmpty()) {
+        section("出处")
+        sources.take(4).forEach { hit ->
+            container.addView(hitRow("来源", hit.title, hit.sub) {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hit.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                dismissWithSlide()
+            })
+        }
+    }
+    if (records.isNotEmpty()) {
+        section(if (res.isAnswer) "相关记录" else null)
+        records.take(VoiceSearch.MAX_LINES).forEach { hit ->
+            container.addView(hitRow(if (hit.isNote) "笔记" else "待办", hit.title, hit.sub) {
+                if (hit.isNote) open(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_NOTE, hit.id)
+                else open(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_TASK, hit.id)
+            })
+        }
+        if (res.keyword.isNotBlank() && records.size > VoiceSearch.MAX_LINES) {
+            container.addView(text("查看全部 ${records.size} 条 ›", 13f, bold = true, color = RP.accent).apply {
+                setPadding(0, dp(8), dp(4), dp(4))
+                pressable()
+                setOnClickListener { open(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_SEARCH, res.keyword) }
+            })
+        }
+    }
+
+    // 这一轮打完了
+    v.pending = null
+    v.target = v.inner
+    if (res.isAnswer) addChips(v, res.suggest) else v.chips?.let { if (it.parent == null) v.inner.addView(it) }
+    buildFooter(v, res)
     v.perf.visibility = View.VISIBLE
-    footer.visibility = View.VISIBLE
+    v.footer.visibility = View.VISIBLE
+    v.hint.visibility = if (v.turns == 1 && shouldShowTearHint()) View.VISIBLE else View.GONE
 
     recenter()
+    v.scroll.post { v.scroll.fullScroll(View.FOCUS_DOWN) }
     // 回答越长留得越久；有可点的条目 / 能撤销的至少停留久一点；钉住的不自动消失
-    val base = if (res.hits.isNotEmpty()) 60_000L else (12_000L + res.text.length * 120L).coerceIn(15_000L, 60_000L)
+    val base = if (res.hits.isNotEmpty() || res.suggest.isNotEmpty()) 60_000L else (12_000L + res.text.length * 120L).coerceIn(15_000L, 60_000L)
     val stay = if (res.actions.isNotEmpty()) maxOf(base, 12_000L) else base
     if (!wasPinned) handler.postDelayed({ dismissWithSlide() }, stay)
 }

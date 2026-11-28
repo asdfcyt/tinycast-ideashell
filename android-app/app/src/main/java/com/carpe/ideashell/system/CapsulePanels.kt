@@ -16,7 +16,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.content.res.ColorStateList
 import android.widget.EditText
+import android.widget.ImageView
+import com.carpe.ideashell.R
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -172,19 +175,35 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
         minimumWidth = maxWidth
     }
     val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    head.addView(label("确认记录", 13f, bold = true).apply { alpha = 0.6f })
+    head.addView(inkTag("确认记录"))
     if (!note.isNullOrBlank()) {
         head.addView(
             label(note, 11f).apply {
-                alpha = 0.45f
+                setTextColor(pal.textSub)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(8), 0, 0, 0)
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
+    } else {
+        head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
     }
+    // 判错了：把这句话加进意图回归集
+    head.addView(
+        label("判错了", 12f).apply {
+            setTextColor(pal.textSub)
+            setPadding(dp(8), dp(4), dp(4), dp(4))
+            contentDescription = "这句话理解错了，加入意图回归集"
+            pressable()
+            setOnClickListener { exitEditMode(); renderReport() }
+        },
+    )
     card.addView(head)
+    card.addView(
+        DashedLine(this, (pal.text and 0x00FFFFFF) or 0x5A000000, vertical = false, dash = 1.5f, gap = 3f),
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(8)).apply { topMargin = dp(2) },
+    )
 
     val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     fun rebuildRows() {
@@ -358,8 +377,7 @@ internal fun VoiceCapsuleService.renderPending(note: String?) {
         val intent = draft.intent
         val whenText = if (draft.mode == CapsuleMode.TODO && intent != null) scheduleText(intent.date, intent.time) else ""
         val box = FrameLayout(this).apply {
-            background = capsuleBackground(26)
-            elevation = dp(8).toFloat()
+            background = paperBackground()
             isClickable = true
             pressable()
             setOnClickListener { renderConfirm(note) }
@@ -367,12 +385,11 @@ internal fun VoiceCapsuleService.renderPending(note: String?) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(9), dp(14), dp(13))
+            setPadding(dp(14), dp(9), dp(14), dp(13) + dp(PAPER_TEETH_DP))
         }
-        row.addView(label(draftLabel(draft, saved = true).let { if (draft.mode == CapsuleMode.AUTO) "记录" else it }, 12f, bold = true).apply {
-            setTextColor(pal.accentSoft)
-            setPadding(0, 0, dp(8), 0)
-        })
+        row.addView(inkTag(draftLabel(draft, saved = true).let { if (draft.mode == CapsuleMode.AUTO) "记录" else it }), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginEnd = dp(8) })
         row.addView(
             label(
                 if (draft.mode == CapsuleMode.EDIT) editSummary(draft)
@@ -391,9 +408,9 @@ internal fun VoiceCapsuleService.renderPending(note: String?) {
             pivotX = 0f
         }
         box.addView(line, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(2), Gravity.BOTTOM).apply {
-            marginStart = dp(16)
+            marginStart = dp(14)
             marginEnd = dp(14)
-            bottomMargin = dp(6)
+            bottomMargin = dp(6) + dp(PAPER_TEETH_DP)
         })
         lines += line
         addSmall(box, index * 120L)
@@ -446,31 +463,38 @@ internal fun VoiceCapsuleService.showSaved(items: List<CapsuleSaved>, note: Stri
     surface = null
     items.forEachIndexed { index, item ->
         val box = smallPill()
-        box.addView(label("✓", 15f, bold = true).apply { setTextColor(pal.green) }, LinearLayout.LayoutParams(
+        box.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.rc_check)
+                imageTintList = ColorStateList.valueOf(pal.green)
+            },
+            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) },
+        )
+        box.addView(inkTag(item.tag), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { marginEnd = dp(8) })
-        box.addView(label(item.tag, 12f, bold = true).apply {
-            setTextColor(pal.accentSoft)
-            setPadding(0, 0, dp(8), 0)
-        })
         box.addView(
             label(item.text.take(60), 15f).apply {
-                maxWidth = dp(220)
+                maxWidth = dp(210)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             },
         )
         val undo = item.undo
         if (undo != null) {
+            // 用图标印章，不用文字：文字在窄胶囊里会被挤成竖排
             box.addView(
-                textButton("撤销") {
+                stampButton(R.drawable.rc_undo, "撤销", pal.accentSoft) { b ->
                     // 点过一次就不再响应；旧的「自动收起」计时作废，由结果提示自己收起
+                    b.isEnabled = false
+                    b.alpha = 0.5f
                     handler.removeCallbacksAndMessages(null)
                     scope.launch {
                         val r = undo()
                         showMessage(r.fold(onSuccess = { it }, onFailure = { "撤销失败：" + (it.message ?: "未知错误") }), error = r.isFailure)
                     }
-                }.apply { setTextColor(pal.accentSoft); alpha = 1f },
+                },
+                LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(10) },
             )
         }
         addSmall(box, if (quiet) 0L else index * 140L, animate = !quiet)
@@ -519,6 +543,8 @@ internal fun VoiceCapsuleService.showMessage(message: String, error: Boolean, du
         headlessDone(!error, hint)
         return
     }
+    // 在回执上接着追问时出了岔子：就在回执末尾用红字说一声，不把整张回执换掉
+    if (failPendingTurn(message)) return
     stopTick()
     dotAnimator?.cancel()
     cancelCountdown()
@@ -528,7 +554,15 @@ internal fun VoiceCapsuleService.showMessage(message: String, error: Boolean, du
     col.removeAllViews()
     surface = null
     answerCard = null
+    thread = null
     val box = smallPill()
+    box.addView(
+        ImageView(this).apply {
+            setImageResource(if (error) R.drawable.rc_close else R.drawable.rc_check)
+            imageTintList = ColorStateList.valueOf(if (error) pal.error else pal.green)
+        },
+        LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) },
+    )
     box.addView(label(message, 15f).apply {
         maxWidth = dp(260)
         if (error) setTextColor(pal.error)

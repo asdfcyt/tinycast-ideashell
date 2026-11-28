@@ -32,6 +32,8 @@ object VoiceSearch {
         val steps: List<Step> = emptyList(),
         /** 听到的原话（回执第一步） */
         val heard: String = "",
+        /** 助手猜用户接着会说的话（卡片上的「追问」小条，点一下就发出去） */
+        val suggest: List<String> = emptyList(),
     )
 
     fun merge(list: List<Result>): Result = Result(
@@ -42,6 +44,7 @@ object VoiceSearch {
         actions = list.flatMap { it.actions },
         steps = list.flatMap { it.steps },
         heard = list.firstOrNull { it.heard.isNotBlank() }?.heard.orEmpty(),
+        suggest = list.flatMap { it.suggest }.distinct().take(3),
     )
 
     /** 待办查询（「今天还有什么没做」）的结果也做成可点开的条目 */

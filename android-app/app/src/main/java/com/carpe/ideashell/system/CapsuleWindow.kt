@@ -40,7 +40,7 @@ internal fun VoiceCapsuleService.newTransition() = LayoutTransition().apply {
 
 internal fun VoiceCapsuleService.ensureColumn(): LinearLayout {
     column?.let { return it }
-    val col = LinearLayout(this).apply {
+    val col = TearColumn(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.END
         // 面板变宽 / 变高时平滑过渡，而不是一下子跳过去
@@ -325,8 +325,8 @@ internal fun VoiceCapsuleService.ensureSurface(): FrameLayout {
     val col = ensureColumn()
     col.removeAllViews()
     val s = FrameLayout(this).apply {
-        background = capsuleBackground(26)
-        elevation = dp(8).toFloat()
+        background = paperBackground()
+        setPadding(0, 0, 0, dp(PAPER_TEETH_DP))
         isClickable = true // 吃掉点击，免得落到外层「点空白处收起输入法」
     }
     col.addView(s, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))

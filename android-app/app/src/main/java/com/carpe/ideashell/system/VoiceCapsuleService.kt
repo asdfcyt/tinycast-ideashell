@@ -118,6 +118,17 @@ class VoiceCapsuleService : Service() {
     /** 边生成边填充的回答卡片（没有就是 null）；见 CapsuleAnswerCard.kt */
     internal var answerCard: AnswerCardViews? = null
 
+    /** 回答卡片（含接着追问的几轮）：整段对话打在同一张回执上；卡片没了就是 null */
+    internal var thread: AnswerCardViews? = null
+
+    /** 最近一句话的原话 / AI 当时的理解（意图类型记号）/ 是不是在卡片上接着追问的：长按「判错了」用 */
+    internal var lastRaw: String? = null
+    internal var lastKinds: String? = null
+    internal var lastFollowUp = false
+
+    /** 还在屏幕上、能接着追问的回答卡片 */
+    internal fun activeThread(): AnswerCardViews? = thread?.takeIf { it.card.parent != null && !stopping }
+
     /** 处理识别结果的那个协程（查询 / 回答 / 出草稿）：用户点放弃或关掉还在生成的卡片时取消它 */
     internal var resultJob: kotlinx.coroutines.Job? = null
 
@@ -166,6 +177,7 @@ class VoiceCapsuleService : Service() {
             ThemeMode.LIGHT -> false
             ThemeMode.SYSTEM -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         }
+        RP.dark = dark
         return CapsulePalette(dark)
     }
 
@@ -193,7 +205,10 @@ class VoiceCapsuleService : Service() {
                     if (!headless && shown != CapsuleShown.RECORDING) renderRecording()
                     onRecordingTick(v)
                 }
-                VoicePhase.PROCESSING -> if (headless) shown = CapsuleShown.PROCESSING else if (shown != CapsuleShown.PROCESSING) renderProcessing()
+                VoicePhase.PROCESSING -> if (headless) shown = CapsuleShown.PROCESSING else if (shown != CapsuleShown.PROCESSING) {
+                    // 在回答卡片上接着追问：整理中也留在这张卡片上，不换成小胶囊
+                    if (!enterThreadProcessing()) renderProcessing()
+                }
                 VoicePhase.IDLE -> Unit
             }
             scheduleTick()
@@ -464,6 +479,8 @@ class VoiceCapsuleService : Service() {
                     tv.visibility = View.VISIBLE
                 }
                 recenter()
+                // 在回执上追问：听到的字跟着往下滚
+                activeThread()?.let { t -> t.scroll.post { t.scroll.fullScroll(View.FOCUS_DOWN) } }
             }
         }
 
@@ -506,6 +523,10 @@ class VoiceCapsuleService : Service() {
             }
             return
         }
+        lastRaw = result.raw
+        lastKinds = if (result.intents.isEmpty()) null else com.carpe.ideashell.core.voice.VoiceIntents.signature(result.intents)
+        lastFollowUp = activeThread()?.pending != null
+        setPendingQuestion(result.raw)
         resultJob = scope.launch {
             val editor = (application as IdeashellApp).container.todoEditor
             // 「今天还有什么没做」：纯查询，不保存任何东西，直接把清单显示出来
@@ -599,6 +620,7 @@ class VoiceCapsuleService : Service() {
         column = null
         surface = null
         answerCard = null
+        thread = null
         if (armed) {
             resetToIdle()
             return

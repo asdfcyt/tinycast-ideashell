@@ -329,6 +329,13 @@ class VoiceInputController(
         processing = scope.launch { guarded { deliver(raw, null, historyId) } }
     }
 
+    /** 直接给一句话（回答卡片上点「追问」小条）：不录音，和说出来的话一样走整理 + 交给 [onResult]；不进语音历史 */
+    fun submitText(raw: String) {
+        if (phase != VoicePhase.IDLE) return
+        phase = VoicePhase.PROCESSING
+        processing = scope.launch { guarded { deliver(raw.trim(), null, null) } }
+    }
+
     private suspend fun process(
         pcm: ByteArray,
         replayId: String? = null,
