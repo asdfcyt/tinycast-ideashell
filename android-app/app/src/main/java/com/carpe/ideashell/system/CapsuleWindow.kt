@@ -29,7 +29,7 @@ import kotlinx.coroutines.cancel
 private const val CENTER_OFFSET_DP = 28
 
 /** 录音时悬浮窗的固定宽度：录音面板里除波形外约 190dp，加上波形最宽的 [WAVE_MAX_DP] */
-private const val RECORD_WINDOW_DP = 190 + WAVE_MAX_DP + 6
+private const val RECORD_WINDOW_DP = 216 + WAVE_MAX_DP + 6
 
 
 internal fun VoiceCapsuleService.newTransition() = LayoutTransition().apply {

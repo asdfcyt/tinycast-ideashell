@@ -23,6 +23,7 @@ import com.carpe.ideashell.R
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.ScrollView
 import com.carpe.ideashell.core.voice.TodoOp
 import com.carpe.ideashell.data.voice.VoiceSearch
@@ -51,7 +52,21 @@ internal fun VoiceCapsuleService.renderRecording() {
             setColor(CAPSULE_RED)
         }
     }
-    row.addView(redDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(10) })
+    val recTag = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(2), dp(8), dp(2))
+        background = GradientDrawable().apply { setColor(pal.text); cornerRadius = dp(9).toFloat() }
+        addView(redDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(5) })
+        addView(TextView(this@renderRecording).apply {
+            text = "录音"
+            setTextColor(pal.paper)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        })
+    }
+    row.addView(recTag, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
     // 红点慢慢「呼吸」
     dotAnimator = ObjectAnimator.ofFloat(redDot, View.ALPHA, 1f, 0.3f).apply {
         duration = 700
@@ -110,16 +125,17 @@ internal fun VoiceCapsuleService.renderProcessing() {
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(18), dp(11), dp(14), dp(11))
+        setPadding(dp(14), dp(10), dp(12), dp(10))
     }
+    row.addView(inkTag("整理中"), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
     row.addView(
         ProgressBar(this).apply {
             isIndeterminate = true
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(CAPSULE_ACCENT)
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(pal.accentSoft)
         },
-        LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) },
+        LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) },
     )
-    val status = label("正在识别整理…", 15f)
+    val status = label("正在识别整理…", 14f)
     processingText = status
     liveText = null
     row.addView(status, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -282,9 +298,9 @@ internal fun VoiceCapsuleService.draftRow(draft: CapsuleDraft, index: Int, onCha
         }
     }
     row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = dp(2)
         marginEnd = dp(10)
     })
+    // 标签和第一行文字按基线对齐（body 要指明用第一个子 View 的基线）
     val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val edit = EditText(this).apply {
         setText(draft.text)
@@ -342,6 +358,7 @@ internal fun VoiceCapsuleService.draftRow(draft: CapsuleDraft, index: Int, onCha
         val whenText = scheduleText(intent.date, intent.time) + (intent.repeat?.let { " · $it" } ?: "")
         if (whenText.isNotBlank()) body.addView(label(whenText, 12f).apply { setTextColor(pal.accentSoft) })
     }
+    body.baselineAlignedChildIndex = 0
     row.addView(body, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     if (drafts.size > 1) {
         row.addView(
@@ -355,7 +372,7 @@ internal fun VoiceCapsuleService.draftRow(draft: CapsuleDraft, index: Int, onCha
                     onChanged()
                 }
             },
-            LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(4) },
+            LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(4); gravity = Gravity.CENTER_VERTICAL },
         )
     }
     return row
