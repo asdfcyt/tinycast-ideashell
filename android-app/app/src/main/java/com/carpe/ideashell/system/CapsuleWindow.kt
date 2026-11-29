@@ -352,7 +352,12 @@ internal fun VoiceCapsuleService.swap(content: View, onSwapped: (() -> Unit)? = 
         val wasPrinting = s.tag == PRINTING_TAG
         s.tag = if (printing) PRINTING_TAG else null
         val view = if (printing) printSheet(content, feed = shown == CapsuleShown.RECORDING, first = !wasPrinting) else content
-        s.addView(view)
+        // 卡片（确认 / 反馈）用 minimumWidth 声明自己的固定宽度：别让 MATCH_PARENT 的内容把外壳撑到整屏宽
+        if (!printing && content.minimumWidth > 0) {
+            s.addView(view, FrameLayout.LayoutParams(content.minimumWidth, FrameLayout.LayoutParams.WRAP_CONTENT))
+        } else {
+            s.addView(view)
+        }
         if (old != null) {
             view.alpha = 0f
             view.animate().alpha(1f).setDuration(200).setStartDelay(60).start()
