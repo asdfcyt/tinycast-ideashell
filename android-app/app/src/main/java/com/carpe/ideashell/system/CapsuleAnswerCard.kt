@@ -231,6 +231,43 @@ internal class ReceiptCard(context: Context, private val onDismiss: () -> Unit) 
     }
 }
 
+/** 回答卡片内部的内容宽度（卡片 264dp 减去左 16 / 右 8 的内边距） */
+internal const val ANSWER_INNER_DP = PRINT_PANEL_DP - 24
+
+/**
+ * 一行放不下就左右滑动的横条（「接着问」胶囊、底部按钮）。
+ * 卡片自己有「向右滑收起」，所以按在横条上、且内容确实滑得动时，先不让外面抢；明显是上下滑时再还给外面（上滑撕掉）。
+ */
+internal class SwipeRow(context: Context) : android.widget.HorizontalScrollView(context) {
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+
+    init {
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        isHorizontalFadingEdgeEnabled = true
+        setFadingEdgeLength((resources.displayMetrics.density * 22).toInt())
+        clipToPadding = false
+    }
+
+    private fun scrollable(): Boolean = getChildAt(0)?.let { it.width > width - paddingLeft - paddingRight } == true
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.rawX; downY = e.rawY
+                if (scrollable()) parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = abs(e.rawY - downY)
+                if (dy > slop && dy > abs(e.rawX - downX) * 1.5f) parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        }
+        return super.dispatchTouchEvent(e)
+    }
+}
+
 /** 内容太高时限制高度、可滚动 */
 internal class MaxHeightScroll(context: Context, private val maxPx: Int) : ScrollView(context) {
     /** 开始滚动了（外面据此取消「长按」） */
@@ -281,7 +318,7 @@ private fun VoiceCapsuleService.buildBody(raw: String): LinearLayout {
     val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
     if (lines.isEmpty()) return body
-    val maxText = dp(CARD_DP - 24)
+    val maxText = dp(ANSWER_INNER_DP)
     fun add(v: View, top: Int = 6) = body.addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         if (body.childCount > 0) topMargin = dp(top)
     })
@@ -349,7 +386,7 @@ private fun VoiceCapsuleService.hitRow(tag: String, title: String, sub: String, 
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, dp(8), dp(4), dp(8))
         // 定宽：不然标题一长，整张卡片会被撑到整个屏幕宽
-        layoutParams = LinearLayout.LayoutParams(dp(CARD_DP - 24), LinearLayout.LayoutParams.WRAP_CONTENT)
+        layoutParams = LinearLayout.LayoutParams(dp(ANSWER_INNER_DP), LinearLayout.LayoutParams.WRAP_CONTENT)
         pressable()
         setOnClickListener { onClick() }
         addView(chip(tag).apply { minWidth = dp(34); gravity = Gravity.CENTER }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
@@ -447,7 +484,6 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
         background = bg
         setPadding(dp(16), dp(10), dp(8), dp(16))
         // 不要投影：纸直接贴在屏幕上，靠描边分开（投影在深色页面上会变成一团黑）
-        minimumWidth = minOf(dp(CARD_DP), resources.displayMetrics.widthPixels - dp(20))
     }
 
     // 顶部：标签 + 进度 / 回执时间 + 钉住 / 关闭
@@ -498,8 +534,13 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
         perf,
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(16)).apply { topMargin = dp(6); marginStart = -dp(16); marginEnd = -dp(8) },
     )
-    val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE }
-    card.addView(footer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2); bottomMargin = dp(2) })
+    val footer = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE
+        setPadding(0, dp(2), dp(8), dp(2))
+    }
+    // 按钮一排放不下就左右滑动（最右边的也能滑出来点到）
+    val footerScroll = SwipeRow(this).apply { addView(footer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)) }
+    card.addView(footerScroll, LinearLayout.LayoutParams(dp(ANSWER_INNER_DP), LinearLayout.LayoutParams.WRAP_CONTENT))
     val hint = text("↑ 上滑撕掉 · 长按反馈判错", 10.5f, color = subColor()).apply {
         visibility = View.GONE
         alpha = 0.85f
@@ -525,7 +566,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
         if (views.streaming) resultJob?.cancel()
         dismissWithSlide()
     }
-    addSmall(card, widthPx = minOf(dp(CARD_DP), resources.displayMetrics.widthPixels - dp(20)))
+    addSmall(card)
     recenter()
     answerCard = views
     thread = views
@@ -827,16 +868,16 @@ internal fun VoiceCapsuleService.beginPendingTurn(v: AnswerCardViews, question: 
     val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     box.addView(
         DashedLine(this, ColorUtils.setAlphaComponent(RP.ink, 90), vertical = false, dash = 1.5f, gap = 3f),
-        LinearLayout.LayoutParams(dp(CARD_DP - 24), dp(10)).apply { topMargin = dp(8) },
+        LinearLayout.LayoutParams(dp(ANSWER_INNER_DP), dp(10)).apply { topMargin = dp(8) },
     )
     val qRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP; setPadding(0, dp(4), 0, 0) }
     qRow.addView(text("追问", 11f, bold = true, color = RP.accent).apply { setPadding(0, dp(2), dp(8), 0) })
-    val q = text(question ?: "正在听…", 13.5f, color = subColor()).apply { maxWidth = dp(CARD_DP - 24) - dp(40) }
+    val q = text(question ?: "正在听…", 13.5f, color = subColor()).apply { maxWidth = dp(ANSWER_INNER_DP) - dp(40) }
     qRow.addView(q)
     box.addView(qRow)
     val live = text("", 14f).apply {
         visibility = View.GONE
-        maxWidth = dp(CARD_DP - 24)
+        maxWidth = dp(ANSWER_INNER_DP)
         maxLines = 4
         ellipsize = TextUtils.TruncateAt.END
         setPadding(0, dp(4), 0, 0)
@@ -963,15 +1004,15 @@ private fun VoiceCapsuleService.addChips(v: AnswerCardViews, suggest: List<Strin
     if (suggest.isEmpty()) return
     val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(10), 0, 0) }
     box.addView(text("接着问", 11f, color = subColor()))
-    val flow = FlowLayout(this, dp(6), dp(6))
+    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, dp(10), 0) }
     suggest.forEach { s ->
-        flow.addView(
+        row.addView(
             TextView(this).apply {
                 text = s
                 setTextColor(RP.ink)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 maxLines = 1
-                maxWidth = dp(CARD_DP - 24)
+                maxWidth = dp(ANSWER_INNER_DP)
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(11), dp(6), dp(11), dp(6))
                 background = GradientDrawable().apply {
@@ -983,9 +1024,14 @@ private fun VoiceCapsuleService.addChips(v: AnswerCardViews, suggest: List<Strin
                 pressable()
                 setOnClickListener { submitFollowUp(s) }
             },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                if (row.childCount > 0) marginStart = dp(6)
+            },
         )
     }
-    box.addView(flow, LinearLayout.LayoutParams(dp(CARD_DP - 24), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+    // 一行放不下就左右滑动，不换行也不裁掉
+    val scroller = SwipeRow(this).apply { addView(row) }
+    box.addView(scroller, LinearLayout.LayoutParams(dp(ANSWER_INNER_DP), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
     v.inner.addView(box)
     v.chips = box
 }
