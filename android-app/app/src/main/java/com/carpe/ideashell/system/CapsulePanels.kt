@@ -363,17 +363,11 @@ internal fun VoiceCapsuleService.draftRow(draft: CapsuleDraft, index: Int, onCha
     row.addView(body, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     if (drafts.size > 1) {
         row.addView(
-            label("×", 20f).apply {
-                gravity = Gravity.CENTER
-                alpha = 0.55f
-                contentDescription = "去掉这一项"
-                pressable()
-                setOnClickListener {
-                    drafts.removeAt(index)
-                    onChanged()
-                }
+            stampButton(R.drawable.rc_close, "去掉这一项", pal.text, sizeDp = 28) {
+                drafts.removeAt(index)
+                onChanged()
             },
-            LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(4); gravity = Gravity.CENTER_VERTICAL },
+            LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginStart = dp(6); gravity = Gravity.CENTER_VERTICAL },
         )
     }
     return row
@@ -482,13 +476,6 @@ internal fun VoiceCapsuleService.showSaved(items: List<CapsuleSaved>, note: Stri
     surface = null
     items.forEachIndexed { index, item ->
         val box = smallPill()
-        box.addView(
-            ImageView(this).apply {
-                setImageResource(R.drawable.rc_check)
-                imageTintList = ColorStateList.valueOf(pal.green)
-            },
-            LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) },
-        )
         box.addView(inkTag(item.tag), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { marginEnd = dp(8) })
@@ -575,13 +562,6 @@ internal fun VoiceCapsuleService.showMessage(message: String, error: Boolean, du
     answerCard = null
     thread = null
     val box = smallPill()
-    box.addView(
-        ImageView(this).apply {
-            setImageResource(if (error) R.drawable.rc_close else R.drawable.rc_check)
-            imageTintList = ColorStateList.valueOf(if (error) pal.error else pal.green)
-        },
-        LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) },
-    )
     box.addView(inkTag(if (error) "出错" else "提示", if (error) pal.error else pal.text), LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
     ).apply { marginEnd = dp(8) })
