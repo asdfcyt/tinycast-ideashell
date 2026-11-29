@@ -484,7 +484,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
 
     // 正文 + 条目放进可滚动区域（长回答最多占屏幕一半多一点）
     val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(2), dp(10), 0) }
-    val scroll = MaxHeightScroll(this, (resources.displayMetrics.heightPixels * 0.5f).toInt()).apply {
+    val scroll = MaxHeightScroll(this, (resources.displayMetrics.heightPixels * 0.36f).toInt()).apply {
         isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
         addView(inner)
@@ -525,7 +525,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
         if (views.streaming) resultJob?.cancel()
         dismissWithSlide()
     }
-    addSmall(card)
+    addSmall(card, widthPx = minOf(dp(CARD_DP), resources.displayMetrics.widthPixels - dp(20)))
     recenter()
     answerCard = views
     thread = views

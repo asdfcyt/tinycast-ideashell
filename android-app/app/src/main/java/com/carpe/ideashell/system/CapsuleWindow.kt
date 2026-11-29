@@ -28,6 +28,9 @@ import kotlinx.coroutines.cancel
 /** 面板共同的水平中心线，离 restingY（录音胶囊顶边）的距离：录音胶囊高 56dp，所以是 28 */
 private const val CENTER_OFFSET_DP = 28
 
+/** 面板底边离屏幕底的最小距离：留出导航条 / 手势区 */
+private const val NAV_SAFE_DP = 112
+
 
 
 internal fun VoiceCapsuleService.newTransition() = LayoutTransition().apply {
@@ -92,7 +95,9 @@ internal fun VoiceCapsuleService.recenter() {
         View.MeasureSpec.makeMeasureSpec(dm.widthPixels, View.MeasureSpec.AT_MOST),
         View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST),
     )
-    val y = (restingY + dp(CENTER_OFFSET_DP) - h.measuredHeight / 2).coerceAtLeast(dp(24))
+    // 底边至少离屏幕底 NAV_SAFE_DP：别伸进导航条 / 手势区，免得误触
+    val maxY = dm.heightPixels - h.measuredHeight - dp(NAV_SAFE_DP)
+    val y = (restingY + dp(CENTER_OFFSET_DP) - h.measuredHeight / 2).coerceAtMost(maxY).coerceAtLeast(dp(24))
     panelY = y
     p.y = y
     p.width = WindowManager.LayoutParams.WRAP_CONTENT
@@ -366,10 +371,10 @@ internal fun VoiceCapsuleService.swap(content: View, onSwapped: (() -> Unit)? = 
     }.start()
 }
 
-internal fun VoiceCapsuleService.addSmall(view: View, delayMs: Long = 0L, animate: Boolean = true) {
+internal fun VoiceCapsuleService.addSmall(view: View, delayMs: Long = 0L, animate: Boolean = true, widthPx: Int = dp(PRINT_PANEL_DP)) {
     val col = ensureColumn()
-    // 小条宽度固定（文字长了自己换行 / 省略），不随内容忽宽忽窄
-    col.addView(view, LinearLayout.LayoutParams(dp(PRINT_PANEL_DP), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+    // 小条宽度固定（文字长了自己换行 / 省略），不随内容忽宽忽窄；卡片传自己的宽度
+    col.addView(view, LinearLayout.LayoutParams(widthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         if (col.childCount > 0) topMargin = dp(8)
     })
     if (animate) slideIn(view, delayMs)

@@ -13,6 +13,7 @@
         android:required="false" />
     <!-- 快记面板的「按住说话」：录音后交给腾讯云语音识别；没有麦克风的设备不影响安装 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 语音记一条的悬浮录音胶囊：前台服务（麦克风）持有录音，悬浮窗画胶囊 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />

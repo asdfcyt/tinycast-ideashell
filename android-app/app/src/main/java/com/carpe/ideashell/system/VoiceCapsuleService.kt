@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.app.KeyguardManager
 import android.content.pm.PackageManager
@@ -295,6 +296,7 @@ class VoiceCapsuleService : Service() {
                 onHoldStart = { beginHeadlessHold() },
                 onHoldEnd = { endHeadlessHold() },
                 onToggle = { toggleHeadless() },
+                onKeyActivity = { holdAwake(KEY_AWAKE_MS) },
             ).also { it.start() }
         }
     }
@@ -420,6 +422,8 @@ class VoiceCapsuleService : Service() {
     /** [inCard]：在回答卡片上「按住追问」录音：录音状态由卡片自己显示，不换成录音胶囊 */
     internal fun begin(hold: Boolean, headless: Boolean = false, inCard: Boolean = false) {
         this.headless = headless
+        // 熄屏 / 锁屏录音：CPU 随时会睡，录音、识别、联网都要保持唤醒，直到这一轮结束
+        if (headless) holdAwake(HEADLESS_AWAKE_MS)
         if (!headless && !Settings.canDrawOverlays(this)) {
             stopSelfClean()
             return
@@ -608,6 +612,20 @@ class VoiceCapsuleService : Service() {
         countdown = null
     }
 
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    /** 保持 CPU 唤醒 [ms] 毫秒（再次调用就从现在重新计时）；熄屏时按键、录音、整理都靠它不被系统睡掉 */
+    internal fun holdAwake(ms: Long) {
+        val lock = wakeLock ?: getSystemService(PowerManager::class.java)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ideashell:voice")?.apply { setReferenceCounted(false) }
+            ?.also { wakeLock = it } ?: return
+        runCatching { lock.acquire(ms) }
+    }
+
+    internal fun releaseAwake() {
+        wakeLock?.let { runCatching { if (it.isHeld) it.release() } }
+    }
+
     internal fun stopSelfClean() {
         stopping = true
         cancelShift()
@@ -631,6 +649,7 @@ class VoiceCapsuleService : Service() {
 
     /** 守候模式下一条记录结束：不退出服务，清掉这一轮的状态，通知改回「守候中」 */
     internal fun resetToIdle() {
+        releaseAwake()
         voice?.let { if (it.phase != VoicePhase.IDLE) it.cancel() }
         drafts.clear()
         shown = CapsuleShown.NONE
@@ -646,6 +665,7 @@ class VoiceCapsuleService : Service() {
     }
 
     override fun onDestroy() {
+        releaseAwake()
         keys?.stop()
         keys = null
         if (instance === this) instance = null
@@ -662,6 +682,12 @@ class VoiceCapsuleService : Service() {
     }
 
     companion object {
+
+        /** 熄屏时每次按键后保持唤醒多久：够把「长按判定」走完、开始录音 */
+        private const val KEY_AWAKE_MS = 5_000L
+
+        /** 熄屏录音从开始到处理完的唤醒上限（录音最长 + 识别 / 整理 / 联网） */
+        private const val HEADLESS_AWAKE_MS = 150_000L
 
         /** 熄屏录音的最长时间：松手事件万一丢了，到点自动结束 */
         private const val HEADLESS_MAX_MS = 60_000L

@@ -151,7 +151,7 @@ internal fun VoiceCapsuleService.renderReport() {
     }
     body.addView(note, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-    val scroll = MaxHeightScroll(this, (resources.displayMetrics.heightPixels * 0.6f).toInt()).apply {
+    val scroll = MaxHeightScroll(this, (resources.displayMetrics.heightPixels * 0.4f).toInt()).apply {
         isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
         addView(body)

@@ -41,6 +41,8 @@ class ScreenOffVoiceKeys(
     private val onHoldEnd: () -> Unit,
     /** 耳机键：没在录就开始，在录就结束 */
     private val onToggle: () -> Unit,
+    /** 熄屏时收到任何一次按键：先让 CPU 醒着（长按判定用的是 uptime，CPU 一睡计时就停） */
+    private val onKeyActivity: () -> Unit = {},
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val audio = context.getSystemService(AudioManager::class.java)
@@ -190,6 +192,7 @@ class ScreenOffVoiceKeys(
 
     /** 熄屏时的音量键：只认设置里选的那个键 */
     private fun onVolumeKey(direction: Int) {
+        onKeyActivity()
         Log.i(TAG, "onVolumeKey direction=$direction pressing=$pressing otherDown=$otherDown")
         // 熄屏 / 锁屏用单独选的键（默认音量上键；荣耀等手机熄屏时会吞掉音量下键的按下）
         val key = settings.current.voiceKeyLocked
@@ -240,6 +243,7 @@ class ScreenOffVoiceKeys(
 
     /** 耳机线控 / 蓝牙耳机的播放键 */
     private fun onMediaButton(intent: Intent): Boolean {
+        onKeyActivity()
         @Suppress("DEPRECATION")
         val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
         // 正在放音乐：原样放行给音乐 App（先让出会话，再把这个键重新发出去）
