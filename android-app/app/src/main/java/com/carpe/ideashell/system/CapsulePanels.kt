@@ -85,19 +85,13 @@ internal fun VoiceCapsuleService.renderRecording() {
         marginEnd = dp(8)
     })
     wave = w
-    row.addView(stopButton(), LinearLayout.LayoutParams(dp(38), dp(38)))
+    row.addView(stopButton(), LinearLayout.LayoutParams(dp(36), dp(36)))
     row.addView(
-        label("×", 22f).apply {
-            gravity = Gravity.CENTER
-            alpha = 0.65f
-            contentDescription = "取消"
-            pressable()
-            setOnClickListener {
-                voice?.cancel()
-                dismissWithSlide()
-            }
+        stampButton(R.drawable.rc_close, "取消", pal.text) {
+            voice?.cancel()
+            dismissWithSlide()
         },
-        LinearLayout.LayoutParams(dp(34), dp(38)),
+        LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(6) },
     )
     val live = label("", 13f).apply {
         alpha = 0.7f
@@ -144,16 +138,12 @@ internal fun VoiceCapsuleService.renderProcessing() {
         marginEnd = dp(8)
     })
     row.addView(
-        label("放弃", 14f).apply {
-            alpha = 0.65f
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            pressable()
-            setOnClickListener {
-                voice?.cancel()
-                resultJob?.cancel()
-                dismissWithSlide()
-            }
+        stampButton(R.drawable.rc_close, "放弃", pal.text) {
+            voice?.cancel()
+            resultJob?.cancel()
+            dismissWithSlide()
         },
+        LinearLayout.LayoutParams(dp(32), dp(32)),
     )
     // 整理中：下面一行行「打」出占位文字，纸跟着变长
     val box = LinearLayout(this).apply {
@@ -523,7 +513,7 @@ internal fun VoiceCapsuleService.showSaved(items: List<CapsuleSaved>, note: Stri
                         showMessage(r.fold(onSuccess = { it }, onFailure = { "撤销失败：" + (it.message ?: "未知错误") }), error = r.isFailure)
                     }
                 },
-                LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(10) },
+                LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(10) },
             )
         }
         addSmall(box, if (quiet) 0L else index * 140L, animate = !quiet)

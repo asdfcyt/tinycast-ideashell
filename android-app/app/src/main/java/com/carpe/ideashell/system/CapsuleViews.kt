@@ -60,17 +60,17 @@ internal fun VoiceCapsuleService.inkTag(value: String, bg: Int = pal.text): Text
 }
 
 /** 圆形图标按钮（印章）：细描边的圆里一个线条图标 */
-internal fun VoiceCapsuleService.stampButton(icon: Int, desc: String, color: Int = pal.text, sizeDp: Int = 30, onClick: (android.widget.ImageView) -> Unit): android.widget.ImageView =
+internal fun VoiceCapsuleService.stampButton(icon: Int, desc: String, color: Int = pal.text, sizeDp: Int = 34, onClick: (android.widget.ImageView) -> Unit): android.widget.ImageView =
     android.widget.ImageView(this).apply {
         setImageResource(icon)
         imageTintList = android.content.res.ColorStateList.valueOf(color)
         contentDescription = desc
         scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-        setPadding(dp(7), dp(7), dp(7), dp(7))
+        setPadding(dp(9), dp(9), dp(9), dp(9))
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.TRANSPARENT)
-            setStroke((resources.displayMetrics.density * 1.5f).toInt().coerceAtLeast(1), (color and 0x00FFFFFF) or 0xB0000000.toInt())
+            setStroke((resources.displayMetrics.density * 1.5f).toInt().coerceAtLeast(1), (color and 0x00FFFFFF) or 0xAA000000.toInt())
         }
         minimumWidth = dp(sizeDp)
         minimumHeight = dp(sizeDp)
