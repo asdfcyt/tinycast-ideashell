@@ -79,9 +79,13 @@ final class WeeklyStore: ObservableObject {
             guard !list.isEmpty else { throw WeeklyError.parse }
             cache.removeAll()
             // 首页的期号列表比最新一期晚一拍：试着取下一期（已经出了就放在最前面）
-            if let top = list.first, let next = await Self.probeNext(after: top) {
+            // 最多往后试几期（预发布的下一期、首页还没更新的几期）
+            var top = list[0]
+            for _ in 0..<6 {
+                guard let next = await Self.probeNext(after: top) else { break }
                 cache[next.issue.no] = next.sections
                 list.insert(next.issue, at: 0)
+                top = next.issue
             }
             issues = list
             let keep = current.flatMap { c in list.first { $0.no == c.no } } ?? list[0]
@@ -150,7 +154,9 @@ final class WeeklyStore: ObservableObject {
 
     private static func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: []) }
 
-    private static let issueRE = rx(#"<li><a href="https://weekly\.caixin\.com/(\d{4})/cw(\d+)/"><img[^>]*?data-src="([^"]+)"[^>]*>\s*([^<]*?)\s*</a><br>([^<]*)<br>([^<]*)</li>"#)
+    /// 首页的期号列表：最新几期的封面是 `src`（已加载），其余是懒加载的 `data-src`，`<li>` 上还可能带 `style="display:none"`——都要认
+    private static let issueRE = rx(#"<li[^>]*>\s*<a href="https://weekly\.caixin\.com/(\d{4})/cw(\d+)/"><img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>\s*([^<]*?)\s*</a><br>([^<]*)<br>([^<]*)</li>"#)
+    private static let dateYearRE = rx(#"^(\d{4})年"#)
     private static let yearNoRE = rx(#"年度期号:(\d+)"#)
     private static let itemRE = rx(#"class="reportTit">([^<]*)<span|class="magIntrotit"><span>([^<]*)</span>|<dt><a[^>]*?href="(https?://[^"]+)"[^>]*>([^<]*)</a></dt>\s*(?:<dd class="date">[^<]*</dd>\s*)?(?:<dd>([^<]*)</dd>)?|<p>\s*<a[^>]*?href="(https?://[^"]+)"[^>]*>([^<]*)</a>\s*</p>"#)
     private static let sourceRE = rx(#"本文来源于《财新周刊》\s*(\d{4})年第(\d+)期\s*出版日期：(\d{4})-(\d{2})-(\d{2})"#)
@@ -177,10 +183,14 @@ final class WeeklyStore: ObservableObject {
             guard let y = group(m, 1, in: ns).flatMap(Int.init), let no = group(m, 2, in: ns).flatMap(Int.init), seen.insert(no).inserted,
                   let url = URL(string: "https://weekly.caixin.com/\(y)/cw\(no)/") else { continue }
             let tail = group(m, 6, in: ns) ?? ""
-            var label = "\(y)年"
+            // 年份以出版日期为准（年初的几期 URL 里还是上一年，例如 /2025/cw1188/ 其实是 2026 年第 1 期）
+            let dateText = clean(group(m, 5, in: ns) ?? "")
+            let labelYear = dateYearRE.firstMatch(in: dateText, range: NSRange(location: 0, length: (dateText as NSString).length))
+                .flatMap { group($0, 1, in: dateText as NSString) } ?? "\(y)"
+            var label = "\(labelYear)年"
             if let t = yearNoRE.firstMatch(in: tail, range: NSRange(location: 0, length: (tail as NSString).length)),
                let n = group(t, 1, in: tail as NSString) { label += "第\(n)期" } else { label += "第\(no)号" }
-            out.append(WeeklyIssue(no: no, year: y, title: clean(group(m, 4, in: ns) ?? ""), date: clean(group(m, 5, in: ns) ?? ""),
+            out.append(WeeklyIssue(no: no, year: y, title: clean(group(m, 4, in: ns) ?? ""), date: dateText,
                                    label: label, cover: group(m, 3, in: ns).flatMap { URL(string: $0.hasPrefix("//") ? "https:" + $0 : $0) }, url: url))
         }
         return out.sorted { $0.no > $1.no }

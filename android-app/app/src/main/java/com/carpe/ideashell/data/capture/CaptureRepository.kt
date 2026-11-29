@@ -53,6 +53,8 @@ class CaptureRepository(
         schedule: CaptureSchedule? = null,
         /** 追加到上一篇快记笔记（类型固定为笔记）；带图片时不追加（图片只能随新笔记上传） */
         appendToLast: Boolean = false,
+        /** 保存后多久才真正同步（期间可以撤回 / 改）；默认是 [UNDO_WINDOW_MS]，熄屏 / 锁屏录音用更长的 [HEADLESS_HOLD_MS] */
+        holdMs: Long = UNDO_WINDOW_MS,
     ): SubmitReceipt? {
         if (images.isNotEmpty()) {
             // 带图片：一律存为笔记（待办和 Daily Note 都装不下图片）；文字可以为空
@@ -65,7 +67,8 @@ class CaptureRepository(
                 base.noteTitle
             }
             return enqueue(
-                base.copy(
+                holdMs = holdMs,
+                entity = base.copy(
                     noteTitle = title,
                     body = if (input.isBlank()) "" else base.body,
                     summary = title ?: base.summary,
@@ -82,11 +85,14 @@ class CaptureRepository(
                 append(if (target != null) "追加到「$target」" else "笔记（还没有上一篇，已新建）")
                 if (plan.tags.isNotEmpty()) append(" · ").append(plan.tags.joinToString(" ") { "#$it" })
             }
-            return enqueue(base.copy(appendToLast = true, detail = detail))
+            return enqueue(base.copy(appendToLast = true, detail = detail), holdMs)
         }
         val plan = CapturePlanner.plan(input, override, folders.folders.value, schedule = schedule) ?: return null
-        return enqueue(entityOf(plan, origin))
+        return enqueue(entityOf(plan, origin), holdMs)
     }
+
+    /** 这条记录还没开始同步（还能撤回 / 修改） */
+    suspend fun isPending(id: Long): Boolean = dao.get(id)?.status == CaptureStatus.PENDING.name
 
     /**
      * 「追加」会接到哪一篇笔记后面（给面板显示标题，由用户确认）；没有就返回 null（会新建）。
@@ -211,12 +217,13 @@ class CaptureRepository(
 
     suspend fun clearDone() = dao.clearDone()
 
-    private suspend fun enqueue(entity: CaptureEntity): SubmitReceipt {
-        val id = dao.insert(entity)
-        scheduler.schedule(UNDO_WINDOW_MS)
+    private suspend fun enqueue(entity: CaptureEntity, holdMs: Long = UNDO_WINDOW_MS): SubmitReceipt {
+        val ready = if (holdMs == UNDO_WINDOW_MS) entity else entity.copy(readyAt = entity.createdAt + holdMs)
+        val id = dao.insert(ready)
+        scheduler.schedule(holdMs)
         // 进程还活着时直接在窗口结束后同步，不依赖系统调度（国产系统上 WorkManager 可能被延后）
         scope.launch {
-            delay(UNDO_WINDOW_MS + 200)
+            delay(holdMs + 200)
             runCatching { processor.drain() }
         }
         return SubmitReceipt(id, CaptureKind.valueOf(entity.kind), entity.summary, entity.detail)
@@ -259,6 +266,9 @@ class CaptureRepository(
     companion object {
         /** 保存后可撤销的缓冲时间 */
         const val UNDO_WINDOW_MS = 5_000L
+
+        /** 熄屏 / 锁屏录音保存后的缓冲：给「点通知回来修改 / 撤回」留出时间 */
+        const val HEADLESS_HOLD_MS = 10 * 60_000L
         private const val RECENT_LIMIT = 60
     }
 }

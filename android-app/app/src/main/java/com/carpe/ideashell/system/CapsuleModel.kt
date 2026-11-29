@@ -48,7 +48,41 @@ internal class CapsulePalette(val dark: Boolean) {
 }
 
 /** [undo] 不为空：保存后的小胶囊上带「撤销」（语音完成 / 修改待办时给一次反悔的机会） */
-internal class CapsuleSaved(val tag: String, val text: String, val undo: (suspend () -> Result<String>)? = null)
+internal class CapsuleSaved(
+    val tag: String,
+    val text: String,
+    val undo: (suspend () -> Result<String>)? = null,
+    /** 新记的笔记 / 待办在离线队列里的编号（熄屏保存时据此撤回 / 修改） */
+    val captureId: Long? = null,
+    /** 这条记录对应的草稿（点通知回来修改时重新放进确认卡片） */
+    val draft: CapsuleDraft? = null,
+)
+
+/**
+ * 熄屏 / 锁屏录音处理完的结果：点通知（解锁后）重新弹出反馈卡，可以修改、撤回。
+ * [answer] 不为空是语音回答；否则是保存结果 [items]。放在内存里（服务常驻守候），进程没了就回不来。
+ */
+internal class HeadlessResult(
+    val items: List<CapsuleSaved> = emptyList(),
+    val note: String? = null,
+    val answer: com.carpe.ideashell.data.voice.VoiceSearch.Result? = null,
+)
+
+internal object HeadlessResults {
+    private val map = LinkedHashMap<Int, HeadlessResult>()
+    private var seq = 0
+
+    @Synchronized
+    fun put(r: HeadlessResult): Int {
+        val key = 100 + ++seq
+        map[key] = r
+        while (map.size > 20) map.remove(map.keys.first())
+        return key
+    }
+
+    @Synchronized
+    fun get(key: Int): HeadlessResult? = map[key]
+}
 
 internal fun modeLabel(mode: CapsuleMode, saved: Boolean = false): String =
     if (saved && mode == CapsuleMode.AUTO) "已保存" else mode.label

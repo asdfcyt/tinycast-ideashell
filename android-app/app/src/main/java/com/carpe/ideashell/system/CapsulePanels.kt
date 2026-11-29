@@ -162,7 +162,7 @@ internal fun VoiceCapsuleService.renderProcessing() {
 }
 
 /** 确认卡片：整理后的文字可直接改，类型可点着切换，底部 放弃 / 重新说 / 保存 */
-internal fun VoiceCapsuleService.renderConfirm(note: String?) {
+internal fun VoiceCapsuleService.renderConfirm(note: String?, revisit: Revisit? = null) {
     // 从「正在整理」或倒计时小胶囊点开：记下它现在在屏幕上的位置，等卡片排好版后从这里原地张开
     val from = if (shown == CapsuleShown.PENDING || shown == CapsuleShown.PROCESSING) surfaceScreenRect() else null
     val fromPending = shown == CapsuleShown.PENDING
@@ -196,7 +196,10 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
         minimumWidth = maxWidth
     }
     val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    head.addView(inkTag("确认记录"))
+    head.addView(inkTag(if (revisit != null) "已记录" else "确认记录"))
+    // 只有一条时，类型标签放在抬头里（点它切换类型）；多条时每条自己带标签
+    val typeSlot = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+    head.addView(typeSlot, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
     if (!note.isNullOrBlank()) {
         head.addView(
             label(note, 11f).apply {
@@ -210,16 +213,28 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
     } else {
         head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
     }
-    // 判错了：把这句话加进意图回归集
-    head.addView(
-        label("判错了", 12f).apply {
-            setTextColor(pal.textSub)
-            setPadding(dp(8), dp(4), dp(4), dp(4))
-            contentDescription = "这句话理解错了，加入意图回归集"
-            pressable()
-            setOnClickListener { exitEditMode(); renderReport() }
-        },
-    )
+    if (revisit != null) {
+        // 回看已保存的结果：右上角只留「关闭」（原话已经过去了，没法判错）
+        head.addView(
+            label("关闭", 12f).apply {
+                setTextColor(pal.textSub)
+                setPadding(dp(8), dp(4), dp(4), dp(4))
+                pressable()
+                setOnClickListener { exitEditMode(); dismissWithSlide() }
+            },
+        )
+    } else {
+        // 判错了：把这句话加进意图回归集
+        head.addView(
+            label("判错了", 12f).apply {
+                setTextColor(pal.textSub)
+                setPadding(dp(8), dp(4), dp(4), dp(4))
+                contentDescription = "这句话理解错了，加入意图回归集"
+                pressable()
+                setOnClickListener { exitEditMode(); renderReport() }
+            },
+        )
+    }
     card.addView(head)
     card.addView(
         DashedLine(this, (pal.text and 0x00FFFFFF) or 0x5A000000, vertical = false, dash = 1.5f, gap = 3f),
@@ -229,7 +244,10 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
     val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     fun rebuildRows() {
         list.removeAllViews()
-        drafts.forEachIndexed { index, draft -> list.addView(draftRow(draft, index) { rebuildRows() }) }
+        typeSlot.removeAllViews()
+        val single = drafts.size == 1
+        if (single) typeSlot.addView(typeChip(drafts[0]) { rebuildRows() })
+        drafts.forEachIndexed { index, draft -> list.addView(draftRow(draft, index, withChip = !single) { rebuildRows() }) }
     }
     rebuildRows()
     val scroll = ScrollView(this).apply {
@@ -243,22 +261,30 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
     )
 
     val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END }
-    buttons.addView(receiptButton("放弃") { exitEditMode(); dismissWithSlide() })
+    if (revisit != null) {
+        buttons.addView(receiptButton("撤回") { exitEditMode(); revisitUndo(revisit) })
+    } else {
+        buttons.addView(receiptButton("放弃") { exitEditMode(); dismissWithSlide() })
+        buttons.addView(
+            receiptButton("重新说") {
+                exitEditMode()
+                drafts.clear()
+                begin(false)
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) },
+        )
+    }
     buttons.addView(
-        receiptButton("重新说") {
-            exitEditMode()
-            drafts.clear()
-            begin(false)
-        },
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) },
-    )
-    buttons.addView(
-        receiptButton("保存", primary = true) {}.apply {
+        receiptButton(if (revisit != null) "保存修改" else "保存", primary = true) {}.apply {
             pressable()
             setOnClickListener {
                 exitEditMode()
-                val snapshot = drafts.toList()
-                scope.launch { saveAll(snapshot, note) }
+                if (revisit != null) {
+                    revisitSave(revisit, note)
+                } else {
+                    val snapshot = drafts.toList()
+                    scope.launch { saveAll(snapshot, note) }
+                }
             }
         },
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) },
@@ -276,13 +302,9 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
     }
 }
 
-/** 确认卡片里的一件事：类型小标签 + 可编辑的文字 + 待办的日期 + 删除 */
-internal fun VoiceCapsuleService.draftRow(draft: CapsuleDraft, index: Int, onChanged: () -> Unit): View {
-    val row = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        setPadding(0, dp(6), 0, dp(6))
-    }
-    val chip = label(draftLabel(draft), 12f, bold = true).apply {
+/** 类型小标签：点一下切换类型（改待办的类型不能换） */
+internal fun VoiceCapsuleService.typeChip(draft: CapsuleDraft, onChanged: () -> Unit): TextView =
+    label(draftLabel(draft), 12f, bold = true).apply {
         setTextColor(pal.accentSoft)
         gravity = Gravity.CENTER
         background = GradientDrawable().apply {
@@ -298,9 +320,18 @@ internal fun VoiceCapsuleService.draftRow(draft: CapsuleDraft, index: Int, onCha
             onChanged()
         }
     }
-    row.addView(chip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        marginEnd = dp(10)
-    })
+
+/** 确认卡片里的一件事：（类型小标签）+ 可编辑的文字 + 待办的日期 + 删除；[withChip]：多条时每条自己带类型标签；只有一条时标签在抬头里 */
+internal fun VoiceCapsuleService.draftRow(draft: CapsuleDraft, index: Int, withChip: Boolean = true, onChanged: () -> Unit): View {
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(0, dp(6), 0, dp(6))
+    }
+    if (withChip) {
+        row.addView(typeChip(draft, onChanged), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(10)
+        })
+    }
     // 标签和第一行文字按基线对齐（body 要指明用第一个子 View 的基线）
     val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val edit = EditText(this).apply {
@@ -464,7 +495,9 @@ internal fun VoiceCapsuleService.showSaved(items: List<CapsuleSaved>, note: Stri
     if (stopping) return
     if (headless) {
         val text = items.joinToString("\n") { "${it.tag}：${it.text}" }.take(400)
-        headlessDone(true, if (note.isNullOrBlank()) text else "$text\n$note")
+        val revisable = items.any { it.captureId != null || it.undo != null }
+        val body = if (note.isNullOrBlank()) text else "$text\n$note"
+        headlessDone(true, if (revisable) "$body\n点开可修改 / 撤回（10 分钟内）" else body, result = if (revisable) HeadlessResult(items = items, note = note) else null)
         return
     }
     stopTick()
@@ -526,7 +559,10 @@ internal fun VoiceCapsuleService.showResults(res: VoiceSearch.Result) {
         // 没有画面：结果放进通知（点开进搜索页）
         val lines = res.hits.take(VoiceSearch.MAX_LINES).joinToString("\n") { "· ${it.title}" }
         val text = if (lines.isBlank()) res.text else res.text + "\n" + lines
-        headlessDone(true, text, searchQuery = res.keyword.takeIf { res.hits.isNotEmpty() }, title = if (res.isAnswer) "语音回答" else "语音搜索")
+        headlessDone(
+            true, text, searchQuery = res.keyword.takeIf { res.hits.isNotEmpty() }, title = if (res.isAnswer) "语音回答" else "语音搜索",
+            result = if (res.isAnswer) HeadlessResult(answer = res) else null,
+        )
         return
     }
     if (res.isAnswer && res.text.startsWith("没能回答")) {

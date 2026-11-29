@@ -62,7 +62,7 @@ internal fun VoiceCapsuleService.startArmedForeground(refreshOnly: Boolean = fal
 }
 
 /** 没有画面时的结果：发一条通知，解锁后（锁屏上也看得到）能知道记下了什么，点开进拾忆 */
-internal fun VoiceCapsuleService.postHeadlessResult(ok: Boolean, detail: String, searchQuery: String? = null, title: String? = null) {
+internal fun VoiceCapsuleService.postHeadlessResult(ok: Boolean, detail: String, searchQuery: String? = null, title: String? = null, resultKey: Int? = null) {
     val nm = getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(
         NotificationChannel(CHANNEL_RESULT, "锁屏录音结果", NotificationManager.IMPORTANCE_DEFAULT).apply {
@@ -71,13 +71,24 @@ internal fun VoiceCapsuleService.postHeadlessResult(ok: Boolean, detail: String,
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         },
     )
-    val open = PendingIntent.getActivity(
-        this, if (searchQuery.isNullOrBlank()) 2 else 3 + (searchQuery.hashCode() and 0xFFFF),
-        Intent(this, com.carpe.ideashell.ui.MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .apply { if (!searchQuery.isNullOrBlank()) putExtra(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_SEARCH, searchQuery) },
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
+    // 有可回看的结果（保存 / 回答）：点通知（解锁后）在屏幕上弹出反馈卡，可以改、撤回；其余（搜索结果）进拾忆搜索页
+    val open = if (resultKey != null) {
+        PendingIntent.getForegroundService(
+            this, 1000 + resultKey,
+            Intent(this, VoiceCapsuleService::class.java)
+                .setAction(VoiceCapsuleService.ACTION_SHOW_RESULT)
+                .putExtra(VoiceCapsuleService.EXTRA_RESULT_KEY, resultKey),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    } else {
+        PendingIntent.getActivity(
+            this, if (searchQuery.isNullOrBlank()) 2 else 3 + (searchQuery.hashCode() and 0xFFFF),
+            Intent(this, com.carpe.ideashell.ui.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .apply { if (!searchQuery.isNullOrBlank()) putExtra(com.carpe.ideashell.ui.MainActivity.EXTRA_OPEN_SEARCH, searchQuery) },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
     val notification = NotificationCompat.Builder(this, CHANNEL_RESULT)
         .setSmallIcon(R.drawable.ic_stat_shiyi)
         .setContentTitle(title ?: if (ok) "锁屏录音已保存" else "锁屏录音没成功")

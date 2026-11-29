@@ -114,9 +114,15 @@ internal suspend fun VoiceCapsuleService.saveAll(list: List<CapsuleDraft>, note:
         val body = if (intent != null) voiceIntentBody(intent.copy(content = text)) else text
         val isTodo = draft.mode == CapsuleMode.TODO && intent != null
         val schedule = if (isTodo) voiceIntentSchedule(intent!!) else null
-        if (captures.submitText(body, kind, ORIGIN, schedule = schedule, appendToLast = draft.mode == CapsuleMode.APPEND) != null) {
+        // 熄屏 / 锁屏保存：缓冲拉长，点通知回来还能改、撤回；平时还是 5 秒
+        val hold = if (headless) com.carpe.ideashell.data.capture.CaptureRepository.HEADLESS_HOLD_MS else com.carpe.ideashell.data.capture.CaptureRepository.UNDO_WINDOW_MS
+        val receipt = captures.submitText(body, kind, ORIGIN, schedule = schedule, appendToLast = draft.mode == CapsuleMode.APPEND, holdMs = hold)
+        if (receipt != null) {
             val whenText = if (isTodo) scheduleText(intent!!.date, intent.time) else ""
-            saved += CapsuleSaved(modeLabel(draft.mode, saved = true), (if (whenText.isNotEmpty()) "$whenText · " else "") + text)
+            saved += CapsuleSaved(
+                modeLabel(draft.mode, saved = true), (if (whenText.isNotEmpty()) "$whenText · " else "") + text,
+                captureId = receipt.id, draft = CapsuleDraft(draft.mode, text, intent, draft.task),
+            )
         }
     }
     if (asks.isNotEmpty()) {

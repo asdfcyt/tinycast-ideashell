@@ -225,6 +225,16 @@ class VoiceCapsuleService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_SHOW_RESULT -> {
+                startForegroundNow()
+                val v = voice
+                val busy = v != null && v.phase != VoicePhase.IDLE
+                if (busy) {
+                    if (voice == null) stopSelfClean()
+                } else {
+                    showHeadlessResult(intent.getIntExtra(EXTRA_RESULT_KEY, -1))
+                }
+            }
             ACTION_ARM -> armService()
             ACTION_DISARM -> {
                 settings.setVoiceKeyScreenOff(false)
@@ -364,10 +374,10 @@ class VoiceCapsuleService : Service() {
     }
 
     /** 没有画面的录音处理完了：震动告知结果，回到待机 */
-    internal fun headlessDone(ok: Boolean, detail: String? = null, searchQuery: String? = null, title: String? = null) {
+    internal fun headlessDone(ok: Boolean, detail: String? = null, searchQuery: String? = null, title: String? = null, result: HeadlessResult? = null) {
         android.util.Log.i("ShiyiKeys", "headlessDone ok=$ok detail=$detail")
         vibrate(if (ok) VIB_OK else VIB_ERROR)
-        if (!detail.isNullOrBlank()) postHeadlessResult(ok, detail, searchQuery, title)
+        if (!detail.isNullOrBlank()) postHeadlessResult(ok, detail, searchQuery, title, result?.let { HeadlessResults.put(it) })
         stopSelfClean()
     }
 
@@ -698,6 +708,8 @@ class VoiceCapsuleService : Service() {
         const val ACTION_FINISH = "com.carpe.ideashell.action.VOICE_CAPSULE_FINISH"
         const val ACTION_CANCEL = "com.carpe.ideashell.action.VOICE_CAPSULE_CANCEL"
         const val ACTION_REPLAY = "com.carpe.ideashell.action.VOICE_CAPSULE_REPLAY"
+        const val ACTION_SHOW_RESULT = "com.carpe.ideashell.action.VOICE_CAPSULE_SHOW_RESULT"
+        const val EXTRA_RESULT_KEY = "result_key"
         const val ACTION_ARM = "com.carpe.ideashell.action.VOICE_CAPSULE_ARM"
         const val ACTION_DISARM = "com.carpe.ideashell.action.VOICE_CAPSULE_DISARM"
         private const val EXTRA_HOLD = "hold"
