@@ -260,14 +260,14 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
         begin(false)
     })
     buttons.addView(
-        label("保存", 15f, bold = true).apply {
+        label("保存", 14.5f, bold = true).apply {
             setTextColor(CAPSULE_ON_ACCENT)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 setColor(CAPSULE_ACCENT)
                 cornerRadius = dp(20).toFloat()
             }
-            setPadding(dp(22), dp(9), dp(22), dp(9))
+            setPadding(dp(18), dp(9), dp(18), dp(9))
             pressable()
             setOnClickListener {
                 exitEditMode()

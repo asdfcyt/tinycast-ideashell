@@ -125,10 +125,10 @@ internal fun VoiceCapsuleService.label(value: String, sp: Float, bold: Boolean =
     if (bold) typeface = Typeface.DEFAULT_BOLD
 }
 
-internal fun VoiceCapsuleService.textButton(value: String, onClick: () -> Unit) = label(value, 15f).apply {
+internal fun VoiceCapsuleService.textButton(value: String, onClick: () -> Unit) = label(value, 14.5f).apply {
     alpha = 0.75f
     gravity = Gravity.CENTER
-    setPadding(dp(14), dp(9), dp(14), dp(9))
+    setPadding(dp(11), dp(9), dp(11), dp(9))
     pressable()
     setOnClickListener { onClick() }
 }

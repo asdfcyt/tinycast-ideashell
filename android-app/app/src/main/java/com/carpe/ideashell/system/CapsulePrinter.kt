@@ -21,8 +21,8 @@ internal const val PRINT_FEED_DP = 28
 /** 小条（录音 / 整理中 / 倒计时 / 已保存 / 提示）的统一宽度（dp）；除非内容放不下，面板宽度都是固定的 */
 internal const val PRINT_PANEL_DP = 264
 
-/** 卡片（确认 / 判错了 / 回答）的统一宽度（dp） */
-internal const val CARD_DP = 312
+/** 卡片（确认 / 判错了 / 回答）的统一宽度（dp）：和小条一致，所有面板同宽 */
+internal const val CARD_DP = PRINT_PANEL_DP
 
 /** 外壳现在是不是在「出票」（录音 / 整理中） */
 internal const val PRINTING_TAG = "printing"
