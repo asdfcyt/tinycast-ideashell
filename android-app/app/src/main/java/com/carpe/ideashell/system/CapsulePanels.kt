@@ -253,21 +253,17 @@ internal fun VoiceCapsuleService.renderConfirm(note: String?) {
     )
 
     val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END }
-    buttons.addView(textButton("放弃") { exitEditMode(); dismissWithSlide() })
-    buttons.addView(textButton("重新说") {
-        exitEditMode()
-        drafts.clear()
-        begin(false)
-    })
+    buttons.addView(receiptButton("放弃") { exitEditMode(); dismissWithSlide() })
     buttons.addView(
-        label("保存", 14.5f, bold = true).apply {
-            setTextColor(CAPSULE_ON_ACCENT)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                setColor(CAPSULE_ACCENT)
-                cornerRadius = dp(20).toFloat()
-            }
-            setPadding(dp(18), dp(9), dp(18), dp(9))
+        receiptButton("重新说") {
+            exitEditMode()
+            drafts.clear()
+            begin(false)
+        },
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) },
+    )
+    buttons.addView(
+        receiptButton("保存", primary = true) {}.apply {
             pressable()
             setOnClickListener {
                 exitEditMode()

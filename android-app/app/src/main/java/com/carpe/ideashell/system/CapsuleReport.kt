@@ -159,15 +159,8 @@ internal fun VoiceCapsuleService.renderReport() {
     card.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
     val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL or Gravity.END }
-    buttons.addView(textButton("取消") { exitEditMode(); dismissWithSlide() })
-    save.apply {
-        setTextColor(CAPSULE_ON_ACCENT)
-        gravity = Gravity.CENTER
-        background = GradientDrawable().apply {
-            setColor(CAPSULE_ACCENT)
-            cornerRadius = dp(20).toFloat()
-        }
-        setPadding(dp(20), dp(9), dp(20), dp(9))
+    buttons.addView(receiptButton("取消") { exitEditMode(); dismissWithSlide() })
+    styleReceiptButton(save, primary = true).apply {
         pressable()
         setOnClickListener {
             if (picked.isEmpty()) return@setOnClickListener

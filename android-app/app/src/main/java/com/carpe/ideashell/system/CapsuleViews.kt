@@ -133,6 +133,31 @@ internal fun VoiceCapsuleService.textButton(value: String, onClick: () -> Unit) 
     setOnClickListener { onClick() }
 }
 
+/**
+ * 回执风格的按钮（确认卡 / 判错了卡 / 回答卡的「按住追问」同一套）：
+ * [primary] = 墨色实心药丸（微微歪一点，像盖章）；否则是墨色描边的空心药丸。
+ */
+internal fun VoiceCapsuleService.styleReceiptButton(tv: TextView, primary: Boolean) = tv.apply {
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+    typeface = if (primary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    gravity = Gravity.CENTER
+    maxLines = 1
+    setTextColor(if (primary) pal.paper else pal.text)
+    background = GradientDrawable().apply {
+        if (primary) setColor(pal.text) else {
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(1), (pal.text and 0x00FFFFFF) or 0x96000000.toInt())
+        }
+        cornerRadius = dp(20).toFloat()
+    }
+    setPadding(dp(14), dp(8), dp(14), dp(8))
+    rotation = if (primary) -1.5f else 0f
+    pressable()
+}
+
+internal fun VoiceCapsuleService.receiptButton(value: String, primary: Boolean = false, onClick: () -> Unit): TextView =
+    styleReceiptButton(label(value, 14f), primary).apply { setOnClickListener { onClick() } }
+
 /** 录音面板上的停止键：红色圆里一个白色圆角方块 */
 internal fun VoiceCapsuleService.stopButton(): View = FrameLayout(this).apply {
     background = GradientDrawable().apply {
