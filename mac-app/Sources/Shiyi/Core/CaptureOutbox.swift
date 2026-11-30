@@ -7,6 +7,8 @@ import Foundation
 enum UndoRecord {
     case todo(DidaTask)
     case daily(date: String, entry: DailyEntry)
+    /// 万能输入记到结审项目里的待办（任务）
+    case sjzTask(project: String, id: String)
 }
 
 @MainActor
@@ -83,7 +85,7 @@ final class CaptureOutbox {
         loadIfNeeded()
         self.model = model
         let message: String
-        if !images.isEmpty, kind == .todo { throw McpError.tool("待办不能带图片，请先切换成笔记 / Daily Note / 结审类型") }
+        if !images.isEmpty, kind == .todo || kind == .sjzTodo { throw McpError.tool("待办不能带图片，请先切换成笔记 / Daily Note / 结审想法、证据等类型") }
         if !images.isEmpty, kind == .daily || kind == .note, images.count > DropImages.maxImages {
             throw McpError.tool("一次最多带 \(DropImages.maxImages) 张图片")
         }
@@ -105,6 +107,13 @@ final class CaptureOutbox {
             guard model.hasIdeashell else { throw McpError.noCredential }
             guard !ComposerImage.stripMarker(a.body).trimmed.isEmpty || !images.isEmpty else { throw McpError.tool("内容为空") }
             message = "已保存笔记"
+        case .sjzTodo:
+            guard model.hasSjz else { throw McpError.tool("先到「设置」开启并连接结审") }
+            guard !a.todo.content.trimmed.isEmpty else { throw McpError.tool("待办内容为空") }
+            guard !model.sjzPin.project.isEmpty else { throw McpError.tool("请先在设置里钉住项目") }
+            let date = a.todo.date ?? defaultDate
+            let place = model.sjzTargetTitle.isEmpty ? "" : "（\(model.sjzTargetTitle)）"
+            message = "已添加结审待办" + (date.map { " · " + Day.label($0) } ?? "") + place
         case .clue, .idea, .evidence, .regulation:
             guard model.hasSjz else { throw McpError.tool("先到「设置」开启并连接结审") }
             guard !a.text.trimmed.isEmpty || !images.isEmpty else { throw McpError.tool("内容为空") }
@@ -276,6 +285,9 @@ final class CaptureOutbox {
         switch r {
         case let .todo(t): await model.deleteTask(t)
         case let .daily(date, entry): await model.deleteDaily(date: date, entry: entry, noteId: nil)
+        case let .sjzTask(project, id):
+            do { try await model.sjz.deleteTask(project: project, id: id) } catch { model.showNotice("撤销失败：" + error.localizedDescription) }
+            await model.loadOverview(silent: true)
         }
     }
 

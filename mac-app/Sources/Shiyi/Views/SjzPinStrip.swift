@@ -262,13 +262,14 @@ struct SjzPinStrip: View {
                 switch kind {
                 case .note:
                     let r = try await model.sjz.searchNotes(q)
-                    // 已有证据：同一份文件只列一次（一份文件里可能有多次摘录）；只列能追加的 evidence/*.md
+                    // 已有证据：只列母证据（台账里没有父编号的）。关键词只命中子证据（追加的摘录 / 原件）时，
+                    // 服务端会把它的母证据一并带回来；同一份文件只列一次；只列能追加的 evidence/*.md
                     let project = model.sjzPin.project
                     var ev: [SjzCapture] = []
                     if !project.isEmpty {
                         var seen = Set<String>()
-                        for c in try await model.sjz.captures(project: project, kind: "evidence", query: q, limit: 60)
-                        where c.path.hasPrefix("evidence/") && c.path.hasSuffix(".md") && !c.path.dropFirst(9).contains("/") && seen.insert(c.path).inserted {
+                        for c in try await model.sjz.captures(project: project, kind: "evidence", query: q, limit: 60, withParents: true)
+                        where c.parentId.isEmpty && c.path.hasPrefix("evidence/") && c.path.hasSuffix(".md") && !c.path.dropFirst(9).contains("/") && seen.insert(c.path).inserted {
                             ev.append(c)
                         }
                     }

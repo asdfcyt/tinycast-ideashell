@@ -139,8 +139,9 @@ struct SjzApi {
 
     /// 在结审项目里新建任务，返回任务编号
     @discardableResult
-    func createTask(project: String, subject: String, description: String = "", startDate: String = "", dueDate: String = "", priority: String = "medium") async throws -> String {
+    func createTask(project: String, subject: String, description: String = "", startDate: String = "", dueDate: String = "", priority: String = "medium", related: [String] = []) async throws -> String {
         var a: JSON = ["project": project, "subject": subject, "priority": priority]
+        if !related.isEmpty { a["related"] = related }
         if !startDate.isEmpty { a["startDate"] = startDate }
         if !description.isEmpty { a["description"] = description }
         if !dueDate.isEmpty { a["dueDate"] = dueDate }
@@ -282,9 +283,11 @@ struct SjzApi {
 
     // MARK: 拾忆来源台账
 
-    func captures(project: String, kind: String? = nil, query: String = "", since: Date? = nil, limit: Int = 300) async throws -> [SjzCapture] {
+    func captures(project: String, kind: String? = nil, query: String = "", since: Date? = nil, limit: Int = 300, withParents: Bool = false) async throws -> [SjzCapture] {
         var a: JSON = ["project": project, "limit": limit]
         if let kind { a["kind"] = kind }
+        // 关键词只命中子条目（追加的摘录 / 原件）时，连它的母条目一起返回
+        if withParents { a["withParents"] = true }
         if !query.trimmed.isEmpty { a["query"] = query.trimmed }
         if let since { a["since"] = ISO8601DateFormatter().string(from: since) }
         let r = try await call("list_captures", a)

@@ -3,13 +3,13 @@ import Foundation
 enum CaptureKind: String, CaseIterable, Identifiable {
     case todo = "待办", daily = "Daily Note", note = "笔记"
     /// 结审（开启并连接后才出现），直接存进当前钉住的审计项目：
-    /// 线索（独立 Markdown，可转疑点）/ 想法（阅读笔记，写进当天工作日志）/ 证据 / 法规
-    case idea = "结审想法", evidence = "结审证据", regulation = "结审法规", clue = "结审线索"
+    /// 线索（独立 Markdown，可转疑点）/ 想法（阅读笔记，写进当天工作日志）/ 证据 / 法规 / 待办（结审项目里的任务，不走滴答）
+    case idea = "结审想法", evidence = "结审证据", regulation = "结审法规", clue = "结审线索", sjzTodo = "结审待办"
     /// 派活：不是记录，而是把这段话交给 Agent（WorkBuddy / opencode）去做；有可用的 Agent 时才出现
     case agent = "派活"
     var id: String { rawValue }
 
-    var isSjz: Bool { self == .clue || self == .idea || self == .evidence || self == .regulation }
+    var isSjz: Bool { self == .clue || self == .idea || self == .evidence || self == .regulation || self == .sjzTodo }
 
     static func available(sjz: Bool, agent: Bool = false) -> [CaptureKind] {
         allCases.filter { ($0.isSjz ? sjz : true) && ($0 != .agent || agent) }
@@ -24,6 +24,7 @@ enum CaptureKind: String, CaseIterable, Identifiable {
         case .idea: return "text.bubble"
         case .evidence: return "doc.badge.plus"
         case .regulation: return "book.closed"
+        case .sjzTodo: return "checklist"
         case .agent: return "paperplane"
         }
     }
@@ -57,6 +58,8 @@ enum CaptureParser {
     nonisolated(unsafe) static var sjzOn = false
     private static let sep = #"(?:\s*[:：,，]\s*|\s+)"#
     private static let prefixes: [(RX, CaptureKind)] = [
+        // 结审待办：写进结审当前钉住项目的任务（不走滴答）；要放在「待办」前面，免得被当成普通待办
+        (RX("^(?:结审待办|审计待办|审待办)" + sep, multiline: false, ignoreCase: true), .sjzTodo),
         (RX("^(?:待办|todo|提醒我?)" + sep, multiline: false, ignoreCase: true), .todo),
         (RX("^(?:日记|daily)" + sep, multiline: false, ignoreCase: true), .daily),
         (RX("^(?:笔记|note)" + sep, multiline: false, ignoreCase: true), .note),

@@ -450,6 +450,7 @@ struct QuickAddView: View {
     @ViewBuilder private func kindControls(_ a: CaptureAnalysis, _ k: CaptureKind, withProject: Bool = true, iconOnly: Bool = false) -> some View {
         kindMenu(a, k, iconOnly: iconOnly)
         if k == .todo { priorityMenu; tagMenu }
+        if k == .sjzTodo { priorityMenu }
         if k.isSjz, withProject { sjzChip(k) }
         if k == .agent { agentModeMenu(a) }
     }
@@ -458,7 +459,7 @@ struct QuickAddView: View {
 
     /// 开启结审后，示例里带上线索 / 想法 / 证据 / 法规前缀
     private var exampleList: [String] {
-        if model.hasSjz { return compact ? ["想法 …", "证据 …", "ss …"] : ["想法 …", "证据 …", "线索 …", "ss …"] }
+        if model.hasSjz { return compact ? ["想法 …", "证据 …", "ss …"] : ["想法 …", "证据 …", "线索 …", "审待办 …", "ss …"] }
         return agentOn ? ["#读书 一句话想法", "@\(DispatchTarget.available[0].title) …", "ss …"] : ["#读书 一句话想法", "ss …"]
     }
 
@@ -497,6 +498,21 @@ struct QuickAddView: View {
                     SjzPinStrip(kinds: [.regulation, .clue], padded: false, associates: true)
                 }
             case .clue: SjzPinStrip(kinds: [.clue], padded: false)
+            case .sjzTodo:
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        let date = a.todo.date ?? defaultDate
+                        chip("checklist", "写进「\(model.sjzTargetTitle.isEmpty ? "当前项目" : model.sjzTargetTitle)」的任务", tint: .secondary)
+                        if let d = date {
+                            chip("calendar", "截止 " + Day.label(d) + ((a.todo.time ?? (a.todo.date == nil ? defaultTime : nil)).map { " " + $0 } ?? ""), tint: Brand.orangeDeep)
+                        } else {
+                            chip("calendar", "无截止日", tint: .secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .font(.caption)
+                    SjzPinStrip(kinds: [.clue], padded: false, associates: true)
+                }
             default:
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
@@ -725,7 +741,7 @@ struct QuickAddView: View {
     /// Tab / Shift+Tab 切换类型：结审开着时在「自动 → 想法 → 证据 → 法规 → 线索」里转圈，否则在「自动 → 待办 → Daily Note → 笔记」里转圈
     private func cycleKind(reverse: Bool) {
         guard record == nil else { return }
-        var steps: [CaptureKind?] = model.hasSjz ? [nil, .idea, .evidence, .regulation, .clue] : [nil, .todo, .daily, .note]
+        var steps: [CaptureKind?] = model.hasSjz ? [nil, .idea, .evidence, .regulation, .clue, .sjzTodo] : [nil, .todo, .daily, .note]
         if agentOn { steps.append(.agent) }
         // 最后多一格「搜索」（便签里没有）：自动 → … → 派活 → 搜索 → 自动
         let canSearch = note == nil
@@ -995,7 +1011,7 @@ struct QuickAddView: View {
         if note != nil {
             // 便签很窄：类型已经在左边的按钮上了，提交按钮只写一个动作
             switch k {
-            case .todo: return "添加"
+            case .todo, .sjzTodo: return "添加"
             case .daily: return "记入"
             default: return "保存"
             }
@@ -1008,6 +1024,7 @@ struct QuickAddView: View {
         case .idea: return "记为想法"
         case .evidence: return "保存为证据"
         case .regulation: return "保存为法规"
+        case .sjzTodo: return "添加结审待办"
         case .agent: return "派给 \(agentTarget(a).title)"
         }
     }
@@ -1037,12 +1054,16 @@ struct QuickAddView: View {
         if let c = calc(a) {
             out.append(Candidate(id: "calc", icon: "equal", title: "= " + c.display, detail: "复制结果", tint: Brand.orangeDeep, big: true, action: .calc(c)))
         }
-        // 其余类型只列日常三类（结审的四类用 Tab / 底栏菜单切，免得列表太长）
-        for c in [k] + CaptureKind.available(sjz: false).filter({ $0 != k }) {
+        // 其余类型只列日常三类 + 结审待办（结审的线索 / 想法 / 证据 / 法规用 Tab / 底栏菜单切，免得列表太长）
+        let daily = CaptureKind.available(sjz: false) + (model.hasSjz ? [CaptureKind.sjzTodo] : [])
+        for c in [k] + daily.filter({ $0 != k }) {
             var detail = ""
-            if c == k, c == .todo {
+            if c == .todo || c == .sjzTodo {
+                // 日期只在默认动作那一行显示；结审待办始终带上去向项目，免得和滴答待办混淆
                 let date = a.todo.date ?? defaultDate
-                detail = date.map { Day.label($0) + ((a.todo.time ?? (a.todo.date == nil ? defaultTime : nil)).map { " " + $0 } ?? "") } ?? "无日期 · 收集箱"
+                let when = date.map { Day.label($0) + ((a.todo.time ?? (a.todo.date == nil ? defaultTime : nil)).map { " " + $0 } ?? "") }
+                if c == .sjzTodo { detail = [when ?? "无截止日", model.sjzTargetTitle].filter { !$0.isEmpty }.joined(separator: " · ") }
+                else if c == k { detail = when ?? "无日期 · 收集箱" }
             }
             out.append(Candidate(id: "kind." + c.rawValue, icon: c.icon, title: actionTitle(c, a), detail: detail, tint: c.isSjz ? Color.indigo : Brand.orange, action: .kind(c)))
         }

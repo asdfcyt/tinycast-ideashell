@@ -83,6 +83,24 @@ extension AppModel {
             Task { if section == .calendar { await loadCalendar() } }
             return "已记入今天的 Daily Note" + (fitted.isEmpty ? "" : " · \(fitted.count) 张图片")
 
+        case .sjzTodo:
+            // 结审待办：直接在当前钉住的审计项目里新建任务（不经过滴答），关联钉住的线索
+            guard hasSjz else { throw McpError.tool("先到「设置」开启并连接结审") }
+            let title = a.todo.content.trimmed
+            guard !title.isEmpty else { throw McpError.tool("待办内容为空") }
+            await refreshSjzTarget()
+            let project = sjzPin.project
+            guard !project.isEmpty else { throw McpError.tool("请先在设置里钉住项目") }
+            let date = a.todo.date ?? defaultDate
+            let time = date == nil ? nil : (a.todo.time ?? (a.todo.date == nil ? defaultTime : nil))
+            let level = priority >= 5 ? "high" : (priority >= 3 ? "medium" : (priority >= 1 ? "low" : "medium"))
+            let id = try await sjz.createTask(project: project, subject: title, description: time.map { "时间 " + $0 } ?? "",
+                                              dueDate: date ?? "", priority: level, related: sjzPin.clueId.isEmpty ? [] : [sjzPin.clueId])
+            lastCreated = .sjzTask(project: project, id: id)
+            Task { await loadOverview(silent: true) }
+            let place = sjzTargetTitle.isEmpty ? "" : "（\(sjzTargetTitle)）"
+            return "已添加结审待办" + (date.map { " · " + Day.label($0) + (time.map { " " + $0 } ?? "") } ?? "") + place
+
         case .clue, .idea, .evidence, .regulation:
             // 结审：不经过闪念贝壳 / 滴答，直接存进钉住的审计项目；文字和图片按顺序混排
             guard hasSjz else { throw McpError.tool("先到「设置」开启并连接结审") }
