@@ -60,6 +60,11 @@ final class QuickPreviewWindow: NSObject, NSWindowDelegate {
         window?.close()
     }
 
+    /// 这个待办被删掉了：预览窗口正显示它的话就关掉
+    func closeIfShowing(taskId: String) {
+        if case let .task(t)? = state.page, t.id == taskId { close() }
+    }
+
     /// 转到完整页面（弹出的详情页），预览关掉
     private func pop() {
         guard let page = state.page, let model else { return }

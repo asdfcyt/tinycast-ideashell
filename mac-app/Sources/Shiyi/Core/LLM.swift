@@ -58,6 +58,11 @@ struct LlmClient: Sendable {
 
     /// 流式对话：模型一边生成，一边把新生成的文字片段交出来（SSE）
     func streamText(system: String, user: String, timeout: TimeInterval = 120) -> AsyncThrowingStream<String, Error> {
+        streamChat(system: system, messages: [(role: "user", content: user)], timeout: timeout)
+    }
+
+    /// 多轮流式对话：`messages` 是之前的来回（role 为 user / assistant），最后一条是用户这次说的
+    func streamChat(system: String, messages: [(role: String, content: String)], timeout: TimeInterval = 120) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { cont in
             let task = Task {
                 do {
@@ -68,7 +73,7 @@ struct LlmClient: Sendable {
                     }
                     let body: [String: Any] = [
                         "model": model.trimmed, "temperature": 0.2, "stream": true,
-                        "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
+                        "messages": [["role": "system", "content": system]] + messages.map { ["role": $0.role, "content": $0.content] },
                     ]
                     var req = URLRequest(url: url, timeoutInterval: timeout)
                     req.httpMethod = "POST"

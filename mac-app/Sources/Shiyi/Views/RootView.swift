@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct RootView: View {
@@ -137,7 +138,7 @@ private struct FocusToolbarButton: View {
         let title = running ? "专注中" : (breakKind != nil ? "休息 \(focus.minutes) 分钟" : "开始专注 \(focus.minutes) 分钟")
         let icon = running ? "timer" : (breakKind != nil ? "cup.and.saucer.fill" : "play.fill")
         // 自己拼：按钮 + 小下拉，中间不画分隔线，图标和文字之间留一点距离
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             Button {
                 if running { model.selectedProject = nil; model.section = .focus }
                 else if breakKind != nil { focus.start() }
@@ -151,26 +152,51 @@ private struct FocusToolbarButton: View {
             }
             .buttonStyle(.plain)
             if !running {
-                Menu {
-                    if let b = breakKind {
-                        Button("开始\(b.label) \(focus.minutes) 分钟") { focus.start() }
-                        Divider()
-                    }
-                    ForEach(FocusStore.choices, id: \.self) { m in
-                        Button((breakKind != nil ? "跳过休息，专注 " : "专注 ") + "\(m) 分钟") { focus.quickFocus(m) }
-                    }
-                    Divider()
-                    Button("打开专注页") { model.selectedProject = nil; model.section = .focus }
-                } label: {
+                // 自己弹菜单，不用 Menu：系统的菜单按钮会在右边多留一截内边距，胶囊左右的边缘就不一样宽了
+                Button { popDurations() } label: {
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
+                        .padding(.leading, 4).contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .buttonStyle(.plain)
             }
         }
         .font(.system(size: 13, weight: .medium))
-        .padding(.horizontal, 6)
+        // 内边距和右边那组按钮的边缘一样宽；左边是实心三角（字形自带约 1pt 的边），右边是细箭头，所以右边少留 1pt，视觉上两头才一样宽
+        .padding(.leading, 10).padding(.trailing, running ? 11 : 9)
         .help(running ? "专注进行中，点击打开专注页"
               : breakKind != nil ? "开始\(breakKind!.label) \(focus.minutes) 分钟（右边的箭头选时长）"
               : "开始专注 \(focus.minutes) 分钟（右边的箭头选时长）")
     }
+
+    /// 在鼠标处弹出时长菜单
+    private func popDurations() {
+        let breakKind = focus.pendingBreak
+        let menu = NSMenu()
+        func add(_ title: String, _ run: @escaping () -> Void) { menu.addItem(ClosureMenuItem(title, run)) }
+        if let b = breakKind {
+            add("开始\(b.label) \(focus.minutes) 分钟") { focus.start() }
+            menu.addItem(.separator())
+        }
+        for m in FocusStore.choices {
+            add((breakKind != nil ? "跳过休息，专注 " : "专注 ") + "\(m) 分钟") { focus.quickFocus(m) }
+        }
+        menu.addItem(.separator())
+        add("打开专注页") { model.selectedProject = nil; model.section = .focus }
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+}
+
+/// 点了就执行一段代码的菜单项（弹出菜单是同步的，菜单项在弹出期间一直被菜单持有）
+private final class ClosureMenuItem: NSMenuItem {
+    private let run: () -> Void
+
+    init(_ title: String, _ run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func fire() { run() }
 }

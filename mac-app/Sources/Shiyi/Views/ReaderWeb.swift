@@ -172,6 +172,10 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         webView.evaluateJavaScript("window.__syReader && window.__syReader.putSummary(\(js), \(store))", completionHandler: nil)
     }
 
+    func scrollToTop() {
+        webView.evaluateJavaScript("window.scrollTo({ top: 0, behavior: 'smooth' })", completionHandler: nil)
+    }
+
     func removeSummary() {
         ReaderCache.shared.setSummary(url, nil)
         hasSummary = false
@@ -192,8 +196,28 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
 
     var pageTitle: String { webView.title ?? "" }
 
-    /// 页面里当前选中的文字（右键菜单用）
-    private(set) var selection = ""
+    /// 页面里当前选中的文字（右键菜单用；AI 助手也据此显示「引用」）
+    @Published private(set) var selection = ""
+
+    /// 这篇文章的 AI 对话（换文章就清空）
+    let chat = ReaderChat()
+    /// 每次要求打开 AI 助手条加一（右键菜单、工具栏之外的入口用）
+    @Published var aiBarTick = 0
+
+    /// 历史对话里点了一次：同一篇文章直接换成它；别的文章先打开那篇文章，打开好了再带出这次对话
+    func openConversation(_ r: ReaderChatRecord) {
+        if article, ReaderCache.key(url) == r.url { chat.load(r); return }
+        chat.pendingLoad = r.id
+        AppModel.current?.pendingArticle = r.url
+    }
+
+    /// 从右键菜单 / 别处发起 AI：打开助手条，并马上开始（`.ask("")` 只是打开输入框，引用的是页面上选中的文字）
+    func askAI(_ action: ReaderChat.Action, quote: String = "") {
+        guard article else { return }
+        aiBarTick += 1
+        if case let .ask(q) = action, q.trimmed.isEmpty { return }
+        chat.start(action, quote: quote)
+    }
 
     private func save(_ v: Any, _ key: String) {
         UserDefaults.standard.set(v, forKey: "reader." + key)
@@ -228,6 +252,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         let wv = ReaderWKWebView(frame: .zero, configuration: cfg)
         webView = wv
         super.init()
+        chat.reader = self
         wv.controller = self
         webView.customUserAgent = Self.ua
         webView.navigationDelegate = self
@@ -453,7 +478,12 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
               A + ' code{padding:1px 5px}',
               A + ' img{max-width:100% !important;height:auto !important;border-radius:6px}',
               fluid(A),
-              A + ' nav,' + A + ' button{font-size:13px !important;opacity:.75}'
+              A + ' nav,' + A + ' button{font-size:13px !important;opacity:.75}',
+              // 评论预览、表情回应、点赞 / 评论数这类互动小部件：重排时容器宽度被放开，里面的头像和表情会被撑成巨大一块（少数派的派早报每条新闻后面都有），读文章用不到，直接藏掉
+              A + ' .comment__list,' + A + ' .common__comment__brief,' + A + ' .comp__EmojiReaction,' + A + ' .community__comment__with__emoji,' + A + ' .emoji__reaction__list,' + A + ' .comment__footer__wrapper,' + A + ' .morning__paper__abstract__item__comment,' + A + ' .post__comments,' + A + ' .article__bar,' + A + ' #comments,' + A + ' #respond,' + A + ' .comments-area,' + A + ' .comment-list,' + A + ' .comment-respond,' + A + ' .ss__portrait{display:none !important}',
+              A + ' .morning__paper__abstract__list{margin:0 0 1em !important;padding-left:1.4em !important}',
+              A + ' .morning__paper__abstract__item{margin:0 0 .35em !important}',
+              A + ' .post__body__extend__item__title{margin:1.9em 0 .6em !important}'
             ].join('\n');
           }
           // 三联官网文章页：只留 .acticle-content（标题、作者行、导语、正文）；页头 / 页脚 / 留言 / 侧边工具条都藏掉
@@ -748,7 +778,10 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         let l = (d["locked"] as? Bool) ?? false
         if article != a { article = a }
         if locked != l { locked = l }
-        if a { restoreFromCache() }
+        if a {
+            restoreFromCache()
+            chat.restore()
+        }
     }
 
     // MARK: 右键菜单
@@ -781,16 +814,27 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
 
         let hasSel = !selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if hasSel {
-            // 选中了文字：摘录放在最前面
-            _ = add("摘到便签（带出处）", "note.text.badge.plus", #selector(menuClip), at: 0)
-            _ = add("复制为引用", "text.quote", #selector(menuCopyQuote), at: 1)
-            menu.insertItem(.separator(), at: 2)
+            // 选中了文字：摘录放在最前面，接着是 AI（只有文章页才有 AI 助手条）
+            var i = 0
+            _ = add("摘到便签（带出处）", "note.text.badge.plus", #selector(menuClip), at: i); i += 1
+            _ = add("复制为引用", "text.quote", #selector(menuCopyQuote), at: i); i += 1
+            if article {
+                menu.insertItem(.separator(), at: i); i += 1
+                _ = add("AI 解释", "sparkles", #selector(menuAIExplain), at: i); i += 1
+                _ = add("AI 白话讲讲", "text.bubble", #selector(menuAIPlain), at: i); i += 1
+                _ = add("AI 翻译成中文", "character.bubble", #selector(menuAITranslate), at: i); i += 1
+                _ = add("问 AI…", "bubble.left.and.text.bubble.right", #selector(menuAIAsk), at: i); i += 1
+            }
+            menu.insertItem(.separator(), at: i)
         } else if menu.items.isEmpty {
             // 空白处：浏览和阅读设置
             if canGoBack { _ = add("返回", "chevron.left", #selector(menuBack)) }
             _ = add("刷新", "arrow.clockwise", #selector(menuReload))
             menu.addItem(.separator())
             if article {
+                _ = add(hasSummary ? "AI 重新摘要" : "AI 摘要整篇", "sparkles", #selector(menuAISummary))
+                _ = add("问 AI…", "bubble.left.and.text.bubble.right", #selector(menuAIAsk))
+                menu.addItem(.separator())
                 _ = add("字号加大", "textformat.size.larger", #selector(menuBigger))
                 _ = add("字号减小", "textformat.size.smaller", #selector(menuSmaller))
                 let theme = NSMenuItem(title: "阅读外观", action: nil, keyEquivalent: "")
@@ -814,6 +858,11 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     @objc private func menuClip() { Task { await clipSelectionToSticky() } }
+    @objc private func menuAIExplain() { askAI(.explain, quote: selection) }
+    @objc private func menuAIPlain() { askAI(.plain, quote: selection) }
+    @objc private func menuAITranslate() { askAI(.translate, quote: selection) }
+    @objc private func menuAIAsk() { askAI(.ask("")) }
+    @objc private func menuAISummary() { askAI(.summary) }
     @objc private func menuBack() { goBack() }
     @objc private func menuReload() { webView.reload() }
     @objc private func menuBigger() { size = min(size + 1, 30) }
@@ -866,6 +915,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         translating = false
         hasTranslation = false
         hasSummary = false
+        chat.reset()
         if let u = webView.url { url = u; onLogin = u.host == "u.caixin.com" }
     }
 

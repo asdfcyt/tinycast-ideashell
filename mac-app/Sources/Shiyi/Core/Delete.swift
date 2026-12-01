@@ -49,6 +49,8 @@ extension AppModel {
         if calPane.isTask(task.id) { calPane.clear() }
         let hasSheet: (SheetPage) -> Bool = { if case let .task(t) = $0 { return t.id == task.id }; return false }
         if sheetStack.contains(where: hasSheet) { sheetStack.removeAll(where: hasSheet) }
+        // 空格 / 日历里弹出的预览浮窗（独立窗口）正显示这个待办的话，也一起关掉
+        QuickPreviewWindow.shared.closeIfShowing(taskId: task.id)
 
         invalidateHistory()
         showNotice("已删除「" + String(task.cleanTitle.prefix(24)) + "」")

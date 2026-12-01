@@ -85,6 +85,8 @@ struct ReadingView: View {
         }
         .task { await icons.refresh() }
         .onAppear { consumePendingArticle() }
+        // 右键菜单里发起的 AI：把助手条打开
+        .onChange(of: reader.aiBarTick) { _, _ in showAI = true }
         .onChange(of: model.pendingArticle) { _, _ in consumePendingArticle() }
         .onChange(of: sourceRaw) { _, _ in
             webShown = false
@@ -403,10 +405,11 @@ struct ReadingView: View {
             VStack(spacing: 0) {
                 if source != .aihot && source != .feeds && reader.article && reader.locked { lockedBanner }
                 ReaderWebView(controller: reader)
-                    .overlay(alignment: .bottom) {
-                        if showAI && reader.article {
-                            ReaderAIBar(reader: reader) { withAnimation(.spring(duration: 0.3)) { showAI = false } }
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // AI 助手：正文右下角的悬浮圆钮，点开后向左展开成输入胶囊
+                    .overlay(alignment: .bottomTrailing) {
+                        if reader.article {
+                            ReaderAIBar(reader: reader, open: $showAI)
+                                .transition(.opacity)
                         }
                     }
             }
@@ -463,10 +466,6 @@ struct ReadingView: View {
                         else { Image(systemName: "character.bubble").symbolVariant(reader.translateMode == .off ? .none : .fill) }
                     }
                     .help("翻译：AI 翻译成中文，译文跟在原文下面，翻过的自动保留")
-                    Button { withAnimation(.spring(duration: 0.3)) { showAI.toggle() } } label: {
-                        Image(systemName: "sparkles").foregroundStyle(showAI ? Brand.orange : Color.primary)
-                    }
-                    .help("AI：摘要、白话解读、解释选中、提问")
                     Menu {
                         Picker("外观", selection: $reader.theme) {
                             Text("纸张").tag("paper")
