@@ -191,11 +191,21 @@ final class ReaderChat: ObservableObject {
         var summary = false
         /// 助手轮：模型建议的追问
         var follow: [String] = []
+        /// 问的是文章库（跨文章问答），不是当前这篇（可选：旧数据里没有）
+        var lib: Bool? = nil
+        /// 文章库回答里 [n] 对应的文章（n 从 1 起）
+        var docs: [Doc]? = nil
+        struct Doc: Codable, Equatable {
+            var title: String
+            var url: String
+        }
     }
 
     enum Action {
         case summary, plain, explain, translate
         case ask(String)
+        /// 跨文章问答：问我收藏（星标 + 聊过）的文章
+        case library(String)
     }
 
     weak var reader: ReaderController?
@@ -267,10 +277,19 @@ final class ReaderChat: ObservableObject {
             display = t
             instruction = t
             wait = "正在查阅这篇文章…"
+        case let .library(text):
+            let t = text.trimmed
+            guard !t.isEmpty else { return }
+            display = t
+            instruction = t
+            wait = "正在翻我的文章库…"
         }
-        guard ReaderAIGate.confirm(reader.url, action: "回答") else { return }
+        if case .library = action {} else {
+            guard ReaderAIGate.confirm(reader.url, action: "回答") else { return }
+        }
         error = nil
         var user = Turn(role: .user, text: display)
+        if case .library = action { user.lib = true }
         user.prompt = instruction + (q.isEmpty ? "" : "\n\n用户选中的文字：\n" + q)
         user.quote = q
         user.summary = isSummary
@@ -280,7 +299,7 @@ final class ReaderChat: ObservableObject {
             convoTitle = ""
         }
         turns.append(user)
-        begin(m.llm, isSummary: isSummary, wait: wait)
+        begin(m.llm, isSummary: isSummary, lib: user.lib == true, wait: wait)
     }
 
     /// 最后一条回答不满意：丢掉它，用同样的问题再答一次
@@ -290,7 +309,7 @@ final class ReaderChat: ObservableObject {
         let u = turns[turns.count - 2]
         turns.removeLast()
         error = nil
-        begin(m.llm, isSummary: u.summary, wait: "正在重新组织回答…")
+        begin(m.llm, isSummary: u.summary, lib: u.lib == true, wait: "正在重新组织回答…")
     }
 
     func stop() {
@@ -396,14 +415,17 @@ final class ReaderChat: ObservableObject {
 
     // MARK: 生成
 
-    private func begin(_ llm: LlmClient, isSummary: Bool, wait: String) {
-        let a = Turn(role: .assistant, text: "")
+    private func begin(_ llm: LlmClient, isSummary: Bool, lib: Bool = false, wait: String) {
+        var a = Turn(role: .assistant, text: "")
+        if lib { a.lib = true }
         turns.append(a)
         gen += 1
         let myGen = gen
         busy = true
         status = wait
-        job = Task { await run(llm, id: a.id, isSummary: isSummary, myGen: myGen) }
+        job = Task {
+            if lib { await runLibrary(llm, id: a.id, myGen: myGen) } else { await run(llm, id: a.id, isSummary: isSummary, myGen: myGen) }
+        }
     }
 
     private func run(_ llm: LlmClient, id: UUID, isSummary: Bool, myGen: Int) async {
@@ -415,7 +437,7 @@ final class ReaderChat: ObservableObject {
         guard let idx = turns.firstIndex(where: { $0.id == id }) else { return }
         // 带上之前的来回（最近 6 轮），第一条必须是用户说的
         var history: [(role: String, content: String)] = []
-        for t in turns[..<idx].suffix(12) {
+        for t in turns[..<idx].filter({ $0.lib != true }).suffix(12) {
             let c = t.role == .user ? t.prompt : (t.prompt.isEmpty ? t.text : t.prompt)
             if !c.isEmpty { history.append((role: t.role == .user ? "user" : "assistant", content: c)) }
         }
@@ -472,6 +494,67 @@ final class ReaderChat: ObservableObject {
             } else {
                 apply(id, acc, streaming: false)
             }
+            busy = false
+            persist()
+            // 聊过的文章进文章库：这时手上有整篇正文，索引卡可以做得准
+            if let key = convoKey {
+                let t = reader.pageTitle.replacingOccurrences(of: "最新财新周刊｜", with: "").trimmed
+                let text = (long && !digestText.isEmpty) ? digestText : paras.joined(separator: "\n")
+                ArticleLibrary.shared.noteChatted(key: key, title: t.isEmpty ? (URL(string: key)?.host ?? "文章") : t, text: text)
+            }
+        } catch {
+            guard myGen == gen else { return }
+            fail(id, error.localizedDescription, myGen)
+        }
+    }
+
+    // MARK: 跨文章问答
+
+    private static let librarySystem = """
+    你是用户的文章库助手。下面是用户收藏（加过星标）或和 AI 聊过的文章的「索引卡」，每张前面有编号 [n]，包含标题、摘要和关键词（只是索引，不是全文）。
+    根据用户的问题找出相关的文章：用「- **标题** [n]：一句话说明它和问题的关系」的格式列出，相关度高的在前，最多 5 篇；如果用户是想了解某个话题，再用两三句话综合这些文章的观点。
+    只依据索引卡，不要编造；没有相关的就直说「文章库里没有找到相关的文章」。引用文章必须带它的编号 [n]，编号只能用下面出现过的。简体中文，简洁。
+    """
+
+    private func runLibrary(_ llm: LlmClient, id: UUID, myGen: Int) async {
+        let lib = ArticleLibrary.shared
+        lib.syncMembers()
+        guard let idx = turns.firstIndex(where: { $0.id == id }), idx > 0 else { return }
+        let question = turns[idx - 1].prompt
+        let docs = lib.search(question, limit: 40)
+        guard !docs.isEmpty else {
+            fail(id, "文章库还是空的：给文章加星标，或者和 AI 聊一聊，它们就会进来。", myGen)
+            return
+        }
+        if let i = turns.firstIndex(where: { $0.id == id }) {
+            turns[i].docs = docs.map { Turn.Doc(title: $0.title, url: $0.url) }
+        }
+        var cards = ""
+        for (k, c) in docs.enumerated() {
+            let sum = c.summary.isEmpty ? String(c.seed.prefix(160)).replacingOccurrences(of: "\n", with: " ") : c.summary
+            cards += "[\(k + 1)] \(c.title)" + (c.host.isEmpty ? "" : "（\(c.host)）") + "\n"
+            if !sum.isEmpty { cards += "摘要：\(sum)\n" }
+            if !c.keywords.isEmpty { cards += "关键词：\(c.keywords.joined(separator: "、"))\n" }
+            cards += "\n"
+        }
+        var history: [(role: String, content: String)] = []
+        for t in turns[..<idx].filter({ $0.lib == true }).suffix(8) {
+            let c = t.role == .user ? t.prompt : t.text
+            if !c.isEmpty { history.append((role: t.role == .user ? "user" : "assistant", content: c)) }
+        }
+        while history.first?.role == "assistant" { history.removeFirst() }
+        let pending = lib.pending
+        status = pending > 0 ? "正在翻文章库（还有 \(pending) 张索引卡在后台整理）…" : "正在翻文章库…"
+        let system = Self.librarySystem + "\n\n文章库（共 \(docs.count) 篇）：\n\n" + cards
+        var acc = ""
+        do {
+            for try await d in llm.streamChat(system: system, messages: history) {
+                guard myGen == gen else { return }
+                acc += d
+                if let i = turns.firstIndex(where: { $0.id == id }), turns[i].text != acc.trimmed { turns[i].text = acc.trimmed }
+            }
+            guard myGen == gen else { return }
+            if acc.trimmed.isEmpty { fail(id, "AI 没有返回内容", myGen); return }
             busy = false
             persist()
         } catch {

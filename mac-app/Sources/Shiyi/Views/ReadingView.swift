@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum ReadingSource: String, CaseIterable {
-    case caixin, lifeweek, aihot, feeds, today
+    case caixin, lifeweek, aihot, feeds, today, starred
     var title: String {
         switch self {
         case .caixin: "财新周刊"
@@ -9,6 +9,7 @@ enum ReadingSource: String, CaseIterable {
         case .lifeweek: "三联周刊"
         case .feeds: "订阅"
         case .today: "今日信息"
+        case .starred: "星标收藏"
         }
     }
     var icon: String {
@@ -18,6 +19,7 @@ enum ReadingSource: String, CaseIterable {
         case .lifeweek: "book.closed"
         case .feeds: "antenna.radiowaves.left.and.right"
         case .today: "sun.max"
+        case .starred: "star"
         }
     }
     /// 有封面可用的来源（见 MagazineIcons）
@@ -66,6 +68,7 @@ struct ReadingView: View {
                 case .lifeweek: lifeweekSidebar
                 case .feeds: FeedsSidebar(store: feeds, pick: $feedPick, showAdd: $showAddFeed)
                 case .today: TodaySidebar(store: todayStore, pick: $todayPick, onDigest: { webShown = false })
+                case .starred: FeedsSidebar(store: feeds, pick: $feedPick, showAdd: $showAddFeed, scope: .starred)
                 }
             }
             .frame(width: 292)
@@ -393,7 +396,7 @@ struct ReadingView: View {
             AIHotDetail(store: aihot, tab: aiTab, pick: aiPick, open: openWeb)
         } else if source == .today && !webShown {
             TodayDigestView(store: todayStore) { todayPick = $0 }
-        } else if source == .feeds && !webShown {
+        } else if (source == .feeds || source == .starred) && !webShown {
             FeedDetail(store: feeds, itemID: feedPick, open: { openFeedItem($0, original: $1) })
         } else if !webShown {
             VStack(spacing: 10) {
@@ -403,7 +406,7 @@ struct ReadingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 0) {
-                if source != .aihot && source != .feeds && reader.article && reader.locked { lockedBanner }
+                if source != .aihot && source != .feeds && source != .starred && reader.article && reader.locked { lockedBanner }
                 ReaderWebView(controller: reader)
                     // 选中文字后，选区旁边的 AI 小浮条（解释 / 白话 / 翻译 / 追问）
                     .overlay(alignment: .topLeading) {
@@ -428,7 +431,7 @@ struct ReadingView: View {
     @ToolbarContentBuilder private var sourceToolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             Picker("来源", selection: $sourceRaw) {
-                ForEach(ReadingSource.allCases.filter { $0 != .today }, id: \.rawValue) { s in
+                ForEach(ReadingSource.allCases.filter { $0 != .today && $0 != .starred }, id: \.rawValue) { s in
                     // 杂志用最新一期的封面当图标
                     if let k = s.coverKey, let img = icons.images[k] {
                         Image(nsImage: img).help(s.title).tag(s.rawValue)
@@ -449,8 +452,8 @@ struct ReadingView: View {
                 // 唯一的返回键：先退回网页上一页；没有上一页了，AI 日报就回到日报 / 精选列表
                 if reader.canGoBack {
                     toolButton("chevron.left", "返回") { reader.goBack() }
-                } else if source == .aihot || source == .feeds {
-                    toolButton("chevron.left", source == .feeds ? "回到文章摘要" : "回到日报 / 精选") { webShown = false }
+                } else if source == .aihot || source == .feeds || source == .starred {
+                    toolButton("chevron.left", source == .aihot ? "回到日报 / 精选" : "回到文章摘要") { webShown = false }
                 }
                 if reader.loading { ProgressView().controlSize(.small) }
                 if reader.article {

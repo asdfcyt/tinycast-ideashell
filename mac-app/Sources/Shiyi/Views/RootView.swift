@@ -5,6 +5,7 @@ struct RootView: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var agents = ApprovalCenter.shared
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @AppStorage("reader.source") private var readerSource = ReadingSource.caixin.rawValue
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -41,6 +42,16 @@ struct RootView: View {
                         } else {
                             Button { model.openQuickAddHere() } label: { Image(systemName: "plus") }
                                 .help(model.section == .calendar ? "添加待办（⌘N）" : "万能输入（⌘N）")
+                        }
+                    }
+                    // 信息页：星标收藏单独一个圈，紧挨在「今日信息」右边
+                    if model.section == .reading {
+                        ToolbarItem(placement: .navigation) {
+                            let on = readerSource == ReadingSource.starred.rawValue
+                            Button { readerSource = ReadingSource.starred.rawValue } label: {
+                                Image(systemName: on ? "star.fill" : "star").foregroundStyle(on ? Color.yellow : Color.primary)
+                            }
+                            .help("星标收藏：加过星标的文章都在这里")
                         }
                     }
                     // 刷新放在右边；搜索框由页面自己的 .searchable 放在最右边

@@ -22,6 +22,10 @@ struct ReaderAIBar: View {
     /// 已经问过 / 手动去掉的那段引用，不再重复带上
     @State private var dismissed = ""
     @State private var showHistory = false
+    /// 问文章库（跨文章问答）：问题交给收藏的文章去找，而不是只问当前这篇
+    @State private var libMode = false
+    @State private var hostWindow: NSWindow?
+    @State private var escMonitor: Any?
     @State private var contentH: CGFloat = 0
     @FocusState private var focused: Bool
 
@@ -86,14 +90,32 @@ struct ReaderAIBar: View {
             if open { focusSoon() }
         }
         // 键盘：⌘J 展开 / 收起助手，Esc 收起（对话还在），⌘↩ 发送（发送按钮上）
-        .onExitCommand { if open { open = false } }
         .background {
             ZStack {
                 Button("") { open.toggle() }.keyboardShortcut("j", modifiers: .command)
-                if open { Button("") { open = false }.keyboardShortcut(.escape, modifiers: []) }
+                AIWindowGrab { w in if hostWindow !== w { hostWindow = w } }
             }
             .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
         }
+        // Esc：先关对话卡片，再按一次收起输入条。用本地键盘监听，不管光标在网页里还是在输入框里都有效
+        .onAppear { installEscMonitor() }
+        .onDisappear { removeEscMonitor() }
+    }
+
+    private func installEscMonitor() {
+        guard escMonitor == nil else { return }
+        escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            guard e.keyCode == 53, e.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
+                  open, !showHistory, let w = e.window, w === hostWindow, !(w.firstResponder is NSText && (w.firstResponder as? NSTextView)?.hasMarkedText() == true)
+            else { return e }
+            if hasCard { collapsed = true } else { open = false }
+            return nil
+        }
+    }
+
+    private func removeEscMonitor() {
+        if let m = escMonitor { NSEvent.removeMonitor(m) }
+        escMonitor = nil
     }
 
     /// 等展开动画走得差不多再把光标放进输入框，免得动画中途输入框抢焦点卡一下
@@ -119,17 +141,19 @@ struct ReaderAIBar: View {
                 Image(systemName: "sparkles").font(.system(size: 11, weight: .semibold)).foregroundStyle(Brand.orange)
                 Text("AI 阅读助手").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
-                if !chat.turns.isEmpty {
-                    Menu {
-                        Button("导出这次对话为 Markdown…") { if let r = chat.snapshot() { ReaderChatHistory.export([r], name: r.title) } }
-                        Button("复制为 Markdown") { if let r = chat.snapshot() { ReaderChatHistory.copyMarkdown([r]) } }
-                    } label: { Image(systemName: "square.and.arrow.up").font(.system(size: 11, weight: .semibold)) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().foregroundStyle(.tertiary).help("导出这次对话")
-                    Button { chat.clear(); collapsed = false } label: { Image(systemName: "square.and.pencil").font(.system(size: 11, weight: .semibold)) }
-                        .buttonStyle(.plain).foregroundStyle(.tertiary).help("开始新对话（现在这次留在历史对话里）")
+                HStack(spacing: 2) {
+                    if !chat.turns.isEmpty {
+                        Menu {
+                            Button("导出这次对话为 Markdown…") { if let r = chat.snapshot() { ReaderChatHistory.export([r], name: r.title) } }
+                            Button("复制为 Markdown") { if let r = chat.snapshot() { ReaderChatHistory.copyMarkdown([r]) } }
+                        } label: { AIHeaderIcon(name: "square.and.arrow.up") }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("导出这次对话")
+                        Button { chat.clear(); collapsed = false } label: { AIHeaderIcon(name: "square.and.pencil") }
+                            .buttonStyle(.plain).help("开始新对话（现在这次留在历史对话里）")
+                    }
+                    Button { collapsed = true } label: { AIHeaderIcon(name: "xmark", size: 10.5) }
+                        .buttonStyle(.plain).help("收起（对话还在）· Esc")
                 }
-                Button { collapsed = true } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)) }
-                    .buttonStyle(.plain).foregroundStyle(.tertiary).help("收起（对话还在）")
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -190,7 +214,21 @@ struct ReaderAIBar: View {
                         Text(chat.status).font(.callout).foregroundStyle(.secondary)
                     }
                 } else {
-                    AIMarkdown(text: t.text, cites: chat.citeCount).tint(Brand.orange)
+                    if t.lib == true, let docs = t.docs {
+                        Label("文章库", systemImage: "books.vertical").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                        AIMarkdown(text: t.text, cites: docs.count, docs: true).tint(Brand.orange)
+                            // [n] 指向文章库里的第 n 篇：点一下打开那篇文章
+                            .environment(\.openURL, OpenURLAction { url in
+                                let pre = "shiyi-doc://"
+                                if url.absoluteString.hasPrefix(pre), let n = Int(url.absoluteString.dropFirst(pre.count)), (1...max(1, docs.count)).contains(n), n <= docs.count {
+                                    AppModel.current?.pendingArticle = docs[n - 1].url
+                                    return .handled
+                                }
+                                return .discarded
+                            })
+                    } else {
+                        AIMarkdown(text: t.text, cites: chat.citeCount).tint(Brand.orange)
+                    }
                 }
                 if !(chat.busy && isLast), !t.text.isEmpty {
                     HStack(spacing: 14) {
@@ -292,27 +330,35 @@ struct ReaderAIBar: View {
 
     private var inputRow: some View {
         HStack(spacing: 10) {
-            TextField(chat.turns.isEmpty ? "问问这篇文章…" : "继续追问…", text: $question)
+            TextField(libMode ? "问我收藏的文章，如：我读过哪篇讲过 XX？" : (chat.turns.isEmpty ? "问问这篇文章…" : "继续追问…"), text: $question)
                 .textFieldStyle(.plain).font(.system(size: 14)).focused($focused)
                 .onSubmit { send() }
-            if !history.records.isEmpty {
-                Button { showHistory.toggle() } label: { Image(systemName: "clock.arrow.circlepath").font(.system(size: 14)) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("历史对话")
-                    .popover(isPresented: $showHistory, arrowEdge: .top) {
-                        ReaderChatHistoryList(currentID: chat.currentID) { r in
-                            showHistory = false
-                            reader.openConversation(r)
+            HStack(spacing: 2) {
+                // 摘要：只留图标（解释 / 白话 / 翻译 / 追问在选中文字后的浮条里）
+                Button { ask(.summary) } label: { AIHeaderIcon(name: "text.alignleft", size: 14, box: 28, active: reader.hasSummary) }
+                    .buttonStyle(.plain).disabled(chat.busy || libMode)
+                    .help(reader.hasSummary ? "重新摘要：把要点放在文章最上面" : "摘要：把要点放在文章最上面")
+                Button { libMode.toggle(); focused = true } label: {
+                    AIHeaderIcon(name: libMode ? "books.vertical.fill" : "books.vertical", size: 14, box: 28, active: libMode)
+                }
+                .buttonStyle(.plain)
+                .help(libMode ? "正在问文章库（点一下回到只问这篇）" : "问我的文章库：加过星标和聊过的文章")
+                if !history.records.isEmpty {
+                    Button { showHistory.toggle() } label: { AIHeaderIcon(name: "clock.arrow.circlepath", size: 14, box: 28, active: showHistory) }
+                        .buttonStyle(.plain).help("历史对话")
+                        .popover(isPresented: $showHistory, arrowEdge: .top) {
+                            ReaderChatHistoryList(currentID: chat.currentID) { r in
+                                showHistory = false
+                                reader.openConversation(r)
+                            }
                         }
-                    }
+                }
             }
             if chat.busy {
-                Button { chat.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 19)) }
+                Button { chat.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 21)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("停止")
             } else {
-                quick("text.alignleft", reader.hasSummary ? "重新摘要" : "摘要", "把要点放在文章最上面") { ask(.summary) }
-                quick("text.bubble", "白话", quote.isEmpty ? "用大白话讲给我听" : "用大白话解释选中的文字") { ask(.plain) }
-                quick("highlighter", "解释", "解释文章里选中的文字") { ask(.explain) }
-                Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
+                Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 22)) }
                     .buttonStyle(.plain).foregroundStyle(question.trimmed.isEmpty ? Color.secondary.opacity(0.35) : Brand.orange)
                     .disabled(question.trimmed.isEmpty)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -321,32 +367,26 @@ struct ReaderAIBar: View {
         }
     }
 
-    private func quick(_ icon: String, _ text: String, _ help: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(text, systemImage: icon).font(.system(size: 12)).foregroundStyle(.secondary)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-        }
-        .buttonStyle(.plain).help(help)
-    }
-
     // MARK: 动作
 
     private func send() {
         let q = question.trimmed
         if q.isEmpty {
             // 什么都没写就回车：还没聊过就直接摘要（Kimi 的做法）
-            if chat.turns.isEmpty && !chat.busy { ask(.summary) }
+            if chat.turns.isEmpty && !chat.busy && !libMode { ask(.summary) }
             return
         }
         guard !chat.busy else { return }
         question = ""
-        ask(.ask(q))
+        ask(libMode ? .library(q) : .ask(q))
     }
 
     private func ask(_ a: ReaderChat.Action) {
         var q = ""
-        if case .summary = a {} else { q = quote }
+        switch a {
+        case .summary, .library: break
+        default: q = quote
+        }
         collapsed = false
         chat.start(a, quote: q)
         // 这段引用用掉了：引用条收起来，页面里同一段选区不再重复带上
@@ -372,6 +412,39 @@ struct ReaderAIBar: View {
         var t = noCites(text)
         if let u = reader.url { t += "\n\n[\(reader.pageTitle.isEmpty ? (u.host ?? "原文") : reader.pageTitle)](\(u.absoluteString))" }
         StickyController.shared.create(text: t)
+    }
+}
+
+/// 对话卡片标题栏右边的小图标：统一大小、统一颜色，悬停时浮一块底
+private struct AIHeaderIcon: View {
+    let name: String
+    var size: CGFloat = 12
+    var box: CGFloat = 26
+    /// 处于开启状态（橙色）
+    var active = false
+    @State private var hover = false
+
+    var body: some View {
+        Image(systemName: name).font(.system(size: size, weight: .medium))
+            .foregroundStyle(active ? Brand.orange : (hover ? Color.primary : Color.secondary))
+            .frame(width: box, height: box)
+            .background(hover ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}
+
+/// 取到这个视图所在的窗口（Esc 只在这个窗口里生效）
+private struct AIWindowGrab: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { onWindow(v.window) }
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {
+        DispatchQueue.main.async { onWindow(v.window) }
     }
 }
 

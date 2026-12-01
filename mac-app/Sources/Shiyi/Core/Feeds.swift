@@ -324,7 +324,7 @@ final class FeedStore: ObservableObject {
         let list: [FeedItem]
         switch sel {
         case .unread: list = items.filter { !$0.read || opened.contains($0.id) }
-        case .all: list = items
+        case .all: list = items.filter { $0.feed != Self.localID }
         case .starred: list = items.filter { $0.starred }
         case .feed(let id): list = items.filter { $0.feed == id }
         }
@@ -335,7 +335,7 @@ final class FeedStore: ObservableObject {
         switch sel {
         case .unread: return "全部未读"
         case .all: return "全部文章"
-        case .starred: return "星标"
+        case .starred: return "星标收藏"
         case .feed(let id): return source(id)?.title ?? "订阅"
         }
     }
@@ -359,6 +359,9 @@ final class FeedStore: ObservableObject {
 
     private static let localID = "local-starred"
 
+    /// 订阅页里列出来的订阅源（不含「收藏」这个本地来源——它只是存非订阅文章星标的地方，星标在「星标收藏」页里看）
+    var listedSources: [FeedSource] { sources.filter { $0.id != Self.localID } }
+
     func isStarred(link: String) -> Bool {
         items.contains { $0.link == link && $0.starred }
     }
@@ -379,6 +382,7 @@ final class FeedStore: ObservableObject {
         items.removeAll { $0.id == it.id }
         items.append(it)
         scheduleSave()
+        ArticleLibrary.shared.noteStarred(title: title, link: link, text: it.summary)
     }
 
     // MARK: 修改
@@ -396,6 +400,12 @@ final class FeedStore: ObservableObject {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         items[i].starred.toggle()
         scheduleSave()
+        if items[i].starred {
+            // 进文章库：有全文用全文，没有就用订阅源的摘要
+            let it = items[i]
+            let text = contents[it.id].map { FeedParser.plain($0, limit: 6000) } ?? it.summary
+            ArticleLibrary.shared.noteStarred(title: it.title, link: it.link, text: text, full: it.full == true)
+        }
     }
 
     func markAllRead(_ sel: FeedSel) {

@@ -6,19 +6,28 @@ struct FeedsSidebar: View {
     @ObservedObject var store: FeedStore
     @Binding var pick: String?
     @Binding var showAdd: Bool
+    /// 固定看某个范围（星标收藏页用）：没有顶部的范围菜单，也不显示订阅管理
+    var scope: FeedSel? = nil
+
+    private var sel: FeedSel { scope ?? store.selection }
 
     var body: some View {
         VStack(spacing: 0) {
             header
                 .padding(.horizontal, 14).padding(.vertical, 12)
-            if store.sources.isEmpty {
+            if scope == nil && store.listedSources.isEmpty {
                 empty
             } else {
-                let list = store.visible(store.selection)
+                let list = store.visible(sel)
                 if list.isEmpty {
                     VStack(spacing: 8) {
-                        Image(systemName: "tray").font(.system(size: 28)).foregroundStyle(.tertiary)
-                        Text(store.selection == .unread ? "没有未读文章了，读过的在「全部文章」里" : "这里还没有文章").font(.callout).foregroundStyle(.secondary)
+                        Image(systemName: scope == .starred ? "star" : "tray").font(.system(size: 28)).foregroundStyle(.tertiary)
+                        Text(scope == .starred ? "还没有星标文章" : (sel == .unread ? "没有未读文章了，读过的在「全部文章」里" : "这里还没有文章"))
+                            .font(.callout).foregroundStyle(.secondary)
+                        if scope == .starred {
+                            Text("在文章上点「星标」，或右键 → 加星标，就会收在这里；星标的文章也能在 AI 助手里「问文章库」。")
+                                .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center).padding(.horizontal, 24)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -30,7 +39,7 @@ struct FeedsSidebar: View {
                     }
                 }
             }
-            footer.padding(.horizontal, 14).padding(.vertical, 8)
+            if scope == nil { footer.padding(.horizontal, 14).padding(.vertical, 8) }
         }
     }
 
@@ -38,12 +47,19 @@ struct FeedsSidebar: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            if let scope {
+                // 星标收藏页：只有标题和数量
+                HStack(spacing: 6) {
+                    Image(systemName: "star.fill").font(.system(size: 12)).foregroundStyle(.yellow)
+                    Text(store.title(of: scope)).font(.system(size: 14, weight: .bold))
+                    Text("\(store.unread(scope))").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                }
+            } else {
             Menu {
                 Button { store.selection = .unread } label: { Text(mark(.unread) + "全部未读　\(store.unread(.unread))") }
                 Button { store.selection = .all } label: { Text(mark(.all) + "全部文章") }
-                Button { store.selection = .starred } label: { Text(mark(.starred) + "星标　\(store.unread(.starred))") }
-                if !store.sources.isEmpty { Divider() }
-                ForEach(store.sources) { s in
+                if !store.listedSources.isEmpty { Divider() }
+                ForEach(store.listedSources) { s in
                     Button { store.selection = .feed(s.id) } label: {
                         Text(mark(.feed(s.id)) + s.title + (s.error != nil ? "　⚠︎" : "") + "　\(store.unread(.feed(s.id)))")
                     }
@@ -51,7 +67,7 @@ struct FeedsSidebar: View {
             } label: {
                 HStack(spacing: 4) {
                     Text(store.title(of: store.selection)).font(.system(size: 14, weight: .bold)).lineLimit(1)
-                    let n = store.unread(store.selection == .starred ? .starred : store.selection)
+                    let n = store.unread(store.selection)
                     if n > 0 {
                         Text("\(n)").font(.caption2.weight(.bold)).foregroundStyle(.white)
                             .padding(.horizontal, 6).padding(.vertical, 1).background(Brand.orange, in: Capsule())
@@ -60,11 +76,14 @@ struct FeedsSidebar: View {
                 }
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            }
             Spacer(minLength: 0)
+            if scope == nil {
             Button { Task { await store.refreshAll() } } label: {
                 if store.refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
             }
-            .buttonStyle(.plain).foregroundStyle(.secondary).help("刷新全部订阅").disabled(store.refreshing || store.sources.isEmpty)
+            .buttonStyle(.plain).foregroundStyle(.secondary).help("刷新全部订阅").disabled(store.refreshing || store.listedSources.isEmpty)
+            }
         }
     }
 
@@ -141,7 +160,7 @@ struct FeedsSidebar: View {
                     Divider()
                 }
                 Button("导入 OPML…") { FeedFiles.importOPML(store) }
-                Button("导出 OPML…") { FeedFiles.exportOPML(store) }.disabled(store.sources.isEmpty)
+                Button("导出 OPML…") { FeedFiles.exportOPML(store) }.disabled(store.listedSources.isEmpty)
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
