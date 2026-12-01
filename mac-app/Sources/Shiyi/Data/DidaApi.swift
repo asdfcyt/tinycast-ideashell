@@ -39,7 +39,11 @@ struct DidaApi {
 
     /// 改期；time 为 nil 表示全天（当天 9:00 提醒），否则准点提醒
     func reschedule(_ task: DidaTask, date: String, time: String?) async throws {
-        if SjzTasks.owns(task.id) { try await SjzTasks.apply(task, .due(date)); return }
+        if SjzTasks.owns(task.id) {
+            let cur = await SjzTasks.latest(task)
+            try await SjzTasks.apply(task, .schedule(date: date, time: time, content: cur.content))
+            return
+        }
         let due = Day.dueString(date, time: time)
         _ = try await mcp.callText("update_task", [
             "task_id": task.id,
@@ -76,7 +80,11 @@ struct DidaApi {
 
     /// 编辑任务：标题、备注、标签一次写回
     func setDetails(_ task: DidaTask, title: String, content: String, tags: [String]) async throws {
-        if SjzTasks.owns(task.id) { try await SjzTasks.apply(task, .details(title: title, content: content)); return }
+        if SjzTasks.owns(task.id) {
+            let cur = await SjzTasks.latest(task)
+            try await SjzTasks.apply(task, .details(title: title, content: SjzTasks.join(time: cur.time, content: content)))
+            return
+        }
         try await updateFields(task, ["title": title, "content": content, "tags": tags])
     }
 
@@ -94,7 +102,11 @@ struct DidaApi {
 
     /// 清除日期（滴答约定：日期设成 1970-01-01 表示清除）
     func clearDate(_ task: DidaTask) async throws {
-        if SjzTasks.owns(task.id) { try await SjzTasks.apply(task, .due("")); return }
+        if SjzTasks.owns(task.id) {
+            let cur = await SjzTasks.latest(task)
+            try await SjzTasks.apply(task, .schedule(date: "", time: nil, content: cur.content))
+            return
+        }
         let zero = "1970-01-01T00:00:00.000+0000"
         try await updateFields(task, ["startDate": zero, "dueDate": zero])
     }
@@ -115,7 +127,11 @@ struct DidaApi {
 
     /// 改任务备注（整段覆盖）
     func setContent(_ task: DidaTask, content: String) async throws {
-        if SjzTasks.owns(task.id) { try await SjzTasks.apply(task, .details(title: nil, content: content)); return }
+        if SjzTasks.owns(task.id) {
+            let cur = await SjzTasks.latest(task)
+            try await SjzTasks.apply(task, .details(title: nil, content: SjzTasks.join(time: cur.time, content: content)))
+            return
+        }
         _ = try await mcp.callText("update_task", [
             "task_id": task.id,
             "task": ["id": task.id, "projectId": task.projectId, "content": content] as JSON,

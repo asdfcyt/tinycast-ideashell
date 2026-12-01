@@ -73,8 +73,13 @@ struct CalendarView: View {
             guard ev.keyCode == 49,
                   model.section == .calendar, model.sheetStack.isEmpty, model.calendarDraft == nil,
                   let w = hostWindow.window, ev.window === w, w.isKeyWindow, !(w.firstResponder is NSText),
-                  ev.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-                  let page = model.calPane.page else { return ev }
+                  ev.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return ev }
+            // 鼠标停在哪一条上就预览哪一条（不用先点选）；没停在任何一条上，才预览右侧选中的那一条
+            if let h = model.calHover {
+                if ev.isARepeat { return nil }
+                return model.previewHovered(h) ? nil : ev
+            }
+            guard let page = model.calPane.page else { return ev }
             if !ev.isARepeat { QuickPreviewWindow.shared.toggle(page, model: model) }
             return nil
         }
@@ -112,21 +117,20 @@ struct CalendarView: View {
                 }
             }
             .task { await model.loadCalendar(ifStale: true) }
+            .task(id: "\(model.calendarMode.rawValue)|\(Day.string(model.calendarMonth))|\(model.calendarLoadTick)|\(model.hasIdeashell)") {
+                await model.loadGridDaily()
+            }
             .task { await model.loadHolidays() }
+            .task(id: model.hasSjz) { await model.loadSjzCalendar() }
+            .onReceive(NotificationCenter.default.publisher(for: .sjzCapturesChanged)) { _ in
+                Task { await model.loadSjzCalendar(force: true) }
+            }
         }
     }
 
     // MARK: - 月视图
 
     private var monthPane: some View {
-        let byDay = Dictionary(grouping: model.calendarTasks.values) { model.taskDay($0) ?? "" }
-            .mapValues { list in
-                list.sorted {
-                    if $0.done != $1.done { return !$0.done }
-                    let a = $0.time ?? "99:99", b = $1.time ?? "99:99"
-                    return a != b ? a < b : $0.priority > $1.priority
-                }
-            }
         let undated = model.overview?.undated ?? []
         let overdue = model.overview?.overdue ?? []
         return VStack(spacing: 0) {
@@ -138,7 +142,7 @@ struct CalendarView: View {
             }
 
             switch model.calendarMode {
-            case .month: monthGrid(byDay)
+            case .month: monthGrid()
             case .week: HourGridView(days: AppModel.weekDays(of: model.calendarDay))
             case .day: HourGridView(days: [model.calendarDay])
             case .year: YearView()
@@ -148,56 +152,86 @@ struct CalendarView: View {
         }
     }
 
-    private func monthGrid(_ byDay: [String: [DidaTask]]) -> some View {
-        VStack(spacing: 0) {
+    private func monthGrid() -> some View {
+        let pool = model.calTaskPool
+        let byDay = Dictionary(grouping: pool) { model.taskDay($0) ?? "" }
+            .mapValues { list in
+                list.sorted {
+                    if $0.done != $1.done { return !$0.done }
+                    let a = $0.time ?? "99:99", b = $1.time ?? "99:99"
+                    return a != b ? a < b : $0.priority > $1.priority
+                }
+            }
+        let sjzByDay = model.calSjzByDay()
+        _ = model.calendarDailyRev
+        let mixes = model.calMixes(days: grid)
+        // 有开始日、横跨几天的事项：画成连续的横条（像甘特图的条）；其余只在当天那一格里出现
+        let bars = model.calBars()
+        return VStack(spacing: 0) {
             weekdayRow
             Divider()
 
             GeometryReader { geo in
                 let rowH = max(64, geo.size.height / 6)
+                let colW = geo.size.width / 7
+                let maxLanes = min(3, max(Int((rowH - 30) / 18) - 1, 0))
                 VStack(spacing: 0) {
                     ForEach(0 ..< 6, id: \.self) { row in
-                        HStack(spacing: 0) {
-                            ForEach(0 ..< 7, id: \.self) { col in
-                                let day = grid[row * 7 + col]
-                                DayCell(
-                                    day: day,
-                                    inMonth: inMonth(day),
-                                    selected: day == selectedDay,
-                                    weekend: col >= 5,
-                                    height: rowH,
-                                    tasks: byDay[day] ?? [],
-                                    noteCount: model.calendarNotes[day]?.count ?? 0,
-                                    holiday: model.holidays[day],
-                                    holidayPrev: col > 0 ? model.holidays[grid[row * 7 + col - 1]] : nil,
-                                    holidayNext: col < 6 ? model.holidays[grid[row * 7 + col + 1]] : nil,
-                                    dropping: dropTarget == day
-                                )
-                                .equatable()
-                                .frame(height: rowH)
-                                .onTapGesture { model.selectCalendarDay(day) }
-                                .contextMenu {
-                                    Button("在这天新建待办") {
-                                        model.selectCalendarDay(day)
-                                        model.startCalendarDraft(date: day, minutes: nil)
-                                    }
-                                    Button("转到这天的日视图") { model.selectCalendarDay(day, mode: .day) }
-                                    Button("转到这周的周视图") { model.selectCalendarDay(day, mode: .week) }
-                                    Divider()
-                                    Button("转到今天") { model.calendarToday() }
-                                }
-                                .dropDestination(for: String.self) { ids, _ in
-                                    guard let id = ids.first else { return false }
-                                    Task { await model.moveTask(id, to: day) }
-                                    return true
-                                } isTargeted: { over in
-                                    if over { dropTarget = day } else if dropTarget == day { dropTarget = nil }
+                        let rowDays = (0 ..< 7).map { grid[row * 7 + $0] }
+                        let layout = CalSpanLayout.make(days: rowDays, bars: bars, maxLanes: maxLanes)
+                        ZStack(alignment: .topLeading) {
+                            HStack(spacing: 0) {
+                                ForEach(0 ..< 7, id: \.self) { col in
+                                    monthCell(row: row, col: col, rowH: rowH, byDay: byDay, sjzByDay: sjzByDay, mixes: mixes, layout: layout)
                                 }
                             }
+                            ForEach(layout.spans) { s in CalSpanBar(span: s, colW: colW) }
                         }
+                        .frame(height: rowH)
                     }
                 }
             }
+        }
+    }
+
+    private func monthCell(row: Int, col: Int, rowH: CGFloat, byDay: [String: [DidaTask]], sjzByDay: [String: [SjzCalItem]],
+                           mixes: [String: DayMix], layout: CalSpanLayout) -> some View {
+        let day = grid[row * 7 + col]
+        return DayCell(
+            day: day,
+            inMonth: inMonth(day),
+            selected: day == selectedDay,
+            weekend: col >= 5,
+            height: rowH,
+            tasks: (byDay[day] ?? []).filter { !layout.spannedIds.contains($0.id) },
+            sjz: (sjzByDay[day] ?? []).filter { !layout.spannedIds.contains($0.id) },
+            noteCount: model.calendarNotes[day]?.count ?? 0,
+            holiday: model.holidays[day],
+            holidayPrev: col > 0 ? model.holidays[grid[row * 7 + col - 1]] : nil,
+            holidayNext: col < 6 ? model.holidays[grid[row * 7 + col + 1]] : nil,
+            dropping: dropTarget == day,
+            mix: mixes[day] ?? DayMix(),
+            spanLanes: layout.lanes(at: col)
+        )
+        .equatable()
+        .frame(height: rowH)
+        .onTapGesture { model.selectCalendarDay(day) }
+        .contextMenu {
+            Button("在这天新建待办") {
+                model.selectCalendarDay(day)
+                model.startCalendarDraft(date: day, minutes: nil)
+            }
+            Button("转到这天的日视图") { model.selectCalendarDay(day, mode: .day) }
+            Button("转到这周的周视图") { model.selectCalendarDay(day, mode: .week) }
+            Divider()
+            Button("转到今天") { model.calendarToday() }
+        }
+        .dropDestination(for: String.self) { ids, _ in
+            guard let id = ids.first else { return false }
+            Task { await model.moveTask(id, to: day) }
+            return true
+        } isTargeted: { over in
+            if over { dropTarget = day } else if dropTarget == day { dropTarget = nil }
         }
     }
 
@@ -311,6 +345,7 @@ struct CalendarView: View {
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .frame(maxWidth: 190)
                             .background(Color.primary.opacity(0.07), in: Capsule())
+                            .calHover(.page(.task(t)))
                             .draggable(t.id)
                             .onTapGesture { model.openTask(t) }
                             .contextMenu { TaskContextMenu(task: t) }
@@ -365,8 +400,10 @@ enum CalendarPalette {
         return h
     }
 
-    static func color(_ t: DidaTask) -> Color {
-        let h = Int(javaHash(t.projectId))
+    static func color(_ t: DidaTask) -> Color { color(projectId: t.projectId) }
+
+    static func color(projectId: String) -> Color {
+        let h = Int(javaHash(projectId))
         return colors[((h % colors.count) + colors.count) % colors.count]
     }
 }
@@ -381,18 +418,23 @@ private struct DayCell: View, Equatable {
     let weekend: Bool
     let height: CGFloat
     let tasks: [DidaTask]
+    let sjz: [SjzCalItem]
     let noteCount: Int
     let holiday: HolidayEntry?
     let holidayPrev: HolidayEntry?
     let holidayNext: HolidayEntry?
     let dropping: Bool
+    /// 这一天的渲染图（底色 + 底边构成条）
+    let mix: DayMix
+    /// 这一格上方为跨天横条留出的行数（只算盖住这一格的条；日期行下面，每条 18pt）
+    let spanLanes: Int
 
     /// 只有格子自己的数据变了才重新生成内容：拖窗口 / 展开侧边栏时只是格子尺寸变，不用把 42 个格子的内容全部重算
     static func == (a: DayCell, b: DayCell) -> Bool {
         a.day == b.day && a.inMonth == b.inMonth && a.selected == b.selected && a.weekend == b.weekend
             && a.height == b.height && a.noteCount == b.noteCount && a.dropping == b.dropping
             && a.holiday == b.holiday && a.holidayPrev == b.holidayPrev && a.holidayNext == b.holidayNext
-            && a.tasks == b.tasks
+            && a.tasks == b.tasks && a.sjz == b.sjz && a.spanLanes == b.spanLanes && a.mix == b.mix
     }
 
     private var isToday: Bool { day == Day.today() }
@@ -403,13 +445,13 @@ private struct DayCell: View, Equatable {
     /// 日期文字：每月 1 号带月份（和系统日历一致）
     private var numberText: String { dayNum == 1 ? "\(monthNum)月1日" : "\(dayNum)日" }
 
-    /// 除了日期行，每格还能放几条（节假日条、任务色块、笔记数各占一行）
-    private var capacity: Int { max(Int((height - 30) / 18), 0) }
+    /// 除了日期行和横条，每格还能放几条（节假日条、任务色块、结审事项、笔记数各占一行）
+    private var capacity: Int { max(Int((height - 30 - (mix.isEmpty ? 0 : 6) - CGFloat(spanLanes) * 18) / 18), 0) }
 
     private var fade: Double { inMonth ? 1 : 0.45 }
 
     private struct Item: Identifiable {
-        enum Kind { case holiday, task(DidaTask), notes(Int) }
+        enum Kind { case holiday, task(DidaTask), sjz(SjzGroup), notes(Int) }
         let id: String
         let kind: Kind
     }
@@ -419,56 +461,23 @@ private struct DayCell: View, Equatable {
         if holiday != nil { out.append(Item(id: "h", kind: .holiday)) }
         for t in tasks { out.append(Item(id: t.id, kind: .task(t))) }
         if noteCount > 0 { out.append(Item(id: "n", kind: .notes(noteCount))) }
+        for g in SjzGroup.groups(sjz) { out.append(Item(id: g.id, kind: .sjz(g))) }
         return out
     }
 
     var body: some View {
-        let all = items
-        let shown = all.count <= capacity ? all : Array(all.prefix(max(capacity - 1, 0)))
-        let hidden = all.count - shown.count
-
         VStack(alignment: .leading, spacing: 2) {
-            // 放得下就「农历 / 节日 + 日期」，放不下只留日期（日期永远不换行，不被挤掉）
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    labelText
-                    Spacer(minLength: 0)
-                    numberView
-                }
-                if info.highlight {
-                    // 节日 / 节气名放不下时退回普通的农历日（和系统日历一样：「廿一10月1日」）
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(LunarCalendar.dayText(LunarCalendar.of(day)))
-                            .font(.system(size: 11)).foregroundStyle(Color.secondary.opacity(fade)).lineLimit(1)
-                        Spacer(minLength: 0)
-                        numberView
-                    }
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Spacer(minLength: 0)
-                    numberView
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.top, 4)
-
-            ForEach(shown) { item in
-                switch item.kind {
-                case .holiday: holidayBar
-                case let .task(t): chip(t)
-                case let .notes(n): notesChip(n)
-                }
-            }
-            if hidden > 0 {
-                Text("+\(hidden)")
-                    .font(.system(size: 10, weight: .heavy))
-                    .foregroundStyle(Brand.orangeDeep.opacity(fade))
-                    .padding(.horizontal, 8)
-            }
+            header
+            listContent
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(cellFill)
+        .background { if !mix.isEmpty { DayMixBackground(mix: mix, fade: inMonth ? 1 : 0.5) } }
+        .overlay(alignment: .bottom) {
+            if !mix.isEmpty { DayMixBar(mix: mix).padding(.horizontal, 6).padding(.bottom, 3).opacity(inMonth ? 1 : 0.5) }
+        }
+        .help(mix.summary)
         .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5).allowsHitTesting(false))
         .overlay {
             if selected {
@@ -477,6 +486,55 @@ private struct DayCell: View, Equatable {
         }
         .clipped()
         .contentShape(Rectangle())
+    }
+
+    /// 日期行：固定 22pt 高，跨天横条按这个高度对位
+    private var header: some View {
+        // 放得下就「农历 / 节日 + 日期」，放不下只留日期（日期永远不换行，不被挤掉）
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                labelText
+                Spacer(minLength: 0)
+                numberView
+            }
+            if info.highlight {
+                // 节日 / 节气名放不下时退回普通的农历日（和系统日历一样：「廿一10月1日」）
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(LunarCalendar.dayText(LunarCalendar.of(day)))
+                        .font(.system(size: 11)).foregroundStyle(Color.secondary.opacity(fade)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    numberView
+                }
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Spacer(minLength: 0)
+                numberView
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 4)
+        .frame(height: 22, alignment: .top)
+    }
+
+    @ViewBuilder private var listContent: some View {
+        let all = items
+        let shown = all.count <= capacity ? all : Array(all.prefix(max(capacity - 1, 0)))
+        let hidden = all.count - shown.count
+        if spanLanes > 0 { Color.clear.frame(height: CGFloat(spanLanes) * 18 - 2) }
+        ForEach(shown) { item in
+            switch item.kind {
+            case .holiday: holidayBar
+            case let .task(t): chip(t)
+            case let .sjz(g): SjzCountChip(group: g, fade: fade)
+            case let .notes(n): notesChip(n)
+            }
+        }
+        if hidden > 0 {
+            Text("+\(hidden)")
+                .font(.system(size: 10, weight: .heavy))
+                .foregroundStyle(Brand.orangeDeep.opacity(fade))
+                .padding(.horizontal, 8)
+        }
     }
 
     private var labelText: some View {
@@ -502,10 +560,11 @@ private struct DayCell: View, Equatable {
         return Color.primary.opacity(fade)
     }
 
+    /// 底色：拖动落点 > 选中 > 周末（有渲染图时周末不再另外铺灰）
     private var cellFill: Color {
         if dropping { return Brand.orange.opacity(0.28) }
         if selected { return Brand.orange.opacity(0.10) }
-        if weekend { return Color.primary.opacity(inMonth ? 0.045 : 0.025) }
+        if weekend && mix.isEmpty { return Color.primary.opacity(inMonth ? 0.045 : 0.025) }
         return Color.clear
     }
 
@@ -548,6 +607,7 @@ private struct DayCell: View, Equatable {
             .opacity(fade)
             .modifier(DraggableWhenOpen(task: t))
             .onTapGesture { model.openTask(t) }
+            .calHover(.page(.task(t)))
             .contextMenu { TaskContextMenu(task: t) }
     }
 
@@ -638,18 +698,21 @@ private struct CalendarDayPanel: View {
     private var dayPanel: some View {
         let b = bucket
         let info = DayInfo.of(day, holiday: model.holidays[day])
-        var counts: [String] = []
-        if !b.daily.isEmpty { counts.append("\(b.daily.count) 日记") }
-        if !b.notes.isEmpty { counts.append("\(b.notes.count) 笔记") }
-        if !b.todos.isEmpty { counts.append("\(b.todos.filter(\.done).count)/\(b.todos.count) 待办") }
-        let empty = b.notes.isEmpty && b.todos.isEmpty && b.daily.isEmpty
-        return ScrollView {
+        let sjzItems = model.calSjzItems(on: day)
+        let fm = model.focusMinutes(on: day)
+        // 面板底部的构成条：这一天都有哪些内容（日记 / 待办 / 笔记 / 结审各类 / 专注 / 结审工作时间）
+        let mixParts = DayMix.make(daily: b.daily.count, tasks: b.todos.count, notes: b.notes.count, sjz: sjzItems,
+                                   focusMin: fm.focus, stickyMin: fm.sticky).parts
+        // 这天正好处在某条横条的中间（开始日 ≤ 这天 < 结束日）：结束那天另有一条，中间这几天在这里列出「进行中」
+        let ongoing = model.calBars().filter { $0.start <= day && $0.end > day }
+        let empty = b.notes.isEmpty && b.todos.isEmpty && b.daily.isEmpty && sjzItems.isEmpty && ongoing.isEmpty
+        return VStack(spacing: 0) {
+        ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(panelTitle + (day == Day.today() ? " · 今天" : "")).font(.title2.bold())
-                        Text(([info.detail()] + counts).filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.callout).foregroundStyle(.secondary)
+                        Text(info.detail()).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
                     Menu {
@@ -657,7 +720,7 @@ private struct CalendarDayPanel: View {
                         Button("复制本周为周报") { Task { await copyReport(AppModel.weekDays(of: day), label: "本周") } }
                             .disabled(model.calendarMode == .day)
                         Divider()
-                        Button("刷新") { Task { await model.loadCalendar() } }
+                        Button("刷新") { Task { await model.loadCalendar(); await model.loadSjzCalendar(force: true) } }
                     } label: {
                         Image(systemName: "ellipsis.circle").font(.system(size: 15)).foregroundStyle(.secondary)
                     }
@@ -669,14 +732,17 @@ private struct CalendarDayPanel: View {
                 } else if empty {
                     Text(model.calendarLoading ? "加载中…" : "这天没有记录").foregroundStyle(.secondary).padding(.top, 4)
                 } else {
-                    DayRiverList(day: b)
-                }
-                if !empty {
-                    Text("单击选中，空格预览，双击弹出；拖动日历里的待办可以改期").font(.caption).foregroundStyle(.tertiary).padding(.top, 2)
+                    // 结审事项、进行中的跨天事项和日记 / 笔记 / 待办排在同一条时间线上
+                    DayRiverList(day: b, sjz: sjzItems, ongoing: ongoing)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if !mixParts.isEmpty {
+            Divider()
+            DayMixStrip(parts: mixParts)
+        }
         }
     }
 

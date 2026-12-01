@@ -13,6 +13,8 @@ enum McpError: LocalizedError {
     case tool(String)
     case proto(String)
     case sessionExpired
+    /// 服务端限流（HTTP 429）：附带建议的等待秒数（没给就是 0）
+    case rateLimited(Double)
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +25,7 @@ enum McpError: LocalizedError {
         case let .tool(msg): return msg
         case let .proto(msg): return msg
         case .sessionExpired: return "MCP 会话已过期"
+        case .rateLimited: return "请求太频繁（服务端限流），已自动重试仍未成功，请稍后再试"
         }
     }
 }
@@ -41,8 +44,12 @@ actor McpClient {
     private var initialized = false
     private var initTask: Task<Void, Error>?
     private var idGen = 0
+    /// 两次请求之间至少隔多久（0 = 不限）。闪念贝壳的接口限流很严，日历切视图时会连着读很多次，要排队发
+    private let minInterval: TimeInterval
+    private var nextSlot = Date.distantPast
 
-    init(endpoint: String, tokenProvider: @escaping @Sendable () -> String?) {
+    init(endpoint: String, minInterval: TimeInterval = 0, tokenProvider: @escaping @Sendable () -> String?) {
+        self.minInterval = minInterval
         self.endpoint = URL(string: endpoint)!
         self.tokenProvider = tokenProvider
         let cfg = URLSessionConfiguration.default
@@ -146,16 +153,33 @@ actor McpClient {
     }
 
     private func request(_ method: String, _ params: JSON?) async throws -> JSON {
-        for attempt in 0 ... 1 {
-            try await ensureInitialized()
+        var sessionRetry = 0, rateRetry = 0
+        while true {
             do {
+                try await ensureInitialized()
                 return try await requestOnce(method, params)
             } catch McpError.sessionExpired {
-                if attempt == 1 { throw McpError.proto("MCP 会话反复过期，请稍后再试") }
+                if sessionRetry >= 1 { throw McpError.proto("MCP 会话反复过期，请稍后再试") }
+                sessionRetry += 1
                 reset()
+            } catch McpError.rateLimited(let after) {
+                // 被限流：整个客户端一起停一会儿再重试（1.5 秒、3 秒、6 秒），不让别的请求继续撞墙
+                if rateRetry >= 3 { throw McpError.rateLimited(after) }
+                let delay = max(after, 1.5 * pow(2, Double(rateRetry)))
+                rateRetry += 1
+                nextSlot = max(nextSlot, Date().addingTimeInterval(delay))
             }
         }
-        throw McpError.proto("MCP 请求失败")
+    }
+
+    /// 排队：每个请求占一个发送时刻，间隔不小于 minInterval；被限流后 nextSlot 会被推后
+    private func pace() async {
+        guard minInterval > 0 else { return }
+        let now = Date()
+        let at = max(now, nextSlot)
+        nextSlot = at.addingTimeInterval(minInterval)
+        let wait = at.timeIntervalSince(now)
+        if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
     }
 
     private func requestOnce(_ method: String, _ params: JSON?) async throws -> JSON {
@@ -186,6 +210,7 @@ actor McpClient {
         if token.lowercased().hasPrefix("bearer ") { token = String(token.dropFirst(7)).trimmed }
         if token.isEmpty { throw McpError.noCredential }
 
+        await pace()
         let sent = sessionId
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
@@ -202,6 +227,7 @@ actor McpClient {
         let text = String(data: data, encoding: .utf8) ?? ""
         if http.statusCode == 401 || http.statusCode == 403 { throw McpError.auth(http.statusCode) }
         if http.statusCode == 404 && sent != nil { throw McpError.sessionExpired }
+        if http.statusCode == 429 { throw McpError.rateLimited(Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0) }
         if !(200 ..< 300).contains(http.statusCode) { throw McpError.http(http.statusCode, String(text.prefix(200))) }
 
         let isSse = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased().contains("text/event-stream")

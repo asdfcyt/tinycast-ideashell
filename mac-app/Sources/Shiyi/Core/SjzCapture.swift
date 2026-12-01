@@ -175,19 +175,20 @@ extension AppModel {
 
     /// 新建结审任务：先立刻显示在界面上（待办 / 今天 / 专注里马上能看到），再后台写进结审；失败就撤掉并提示
     @discardableResult
-    func sjzAddTask(project: String, subject: String, startDate: String, dueDate: String) async -> Bool {
+    func sjzAddTask(project: String, subject: String, startDate: String, dueDate: String, time: String? = nil) async -> Bool {
         let tmp = "tmp-" + UUID().uuidString
         let title = sjzOverview?.projects.first { $0.name == project }?.title ?? project
+        let detail = SjzTasks.join(time: dueDate.isEmpty ? nil : time, content: "")
         let draft = SjzTaskLite(id: tmp, project: project, projectTitle: title, subject: subject, dueDate: dueDate,
-                                priority: "medium", detail: "", startDate: startDate.isEmpty ? nil : startDate, phase: nil)
+                                priority: "medium", detail: detail, startDate: startDate.isEmpty ? nil : startDate, phase: nil)
         sjzLocalAdds.append((draft, Date()))
         applySjzTasks()
         do {
-            let id = try await sjz.createTask(project: project, subject: subject, startDate: startDate, dueDate: dueDate)
+            let id = try await sjz.createTask(project: project, subject: subject, description: detail, startDate: startDate, dueDate: dueDate)
             sjzLocalAdds.removeAll { $0.task.id == tmp }
             if !id.isEmpty {
                 let real = SjzTaskLite(id: id, project: project, projectTitle: title, subject: subject, dueDate: dueDate,
-                                       priority: "medium", detail: "", startDate: draft.startDate, phase: nil)
+                                       priority: "medium", detail: detail, startDate: draft.startDate, phase: nil)
                 sjzLocalAdds.append((real, Date()))
             }
             applySjzTasks()
@@ -653,6 +654,8 @@ enum SjzTasks {
     enum Change {
         case complete, reopen
         case due(String)
+        /// 改期 + 时间：结审只有日期，时间以「时间 HH:mm」写在任务说明的第一行（和万能输入的结审待办一致）
+        case schedule(date: String, time: String?, content: String)
         case priority(Int)
         case details(title: String?, content: String)
         case start(String?)
@@ -664,6 +667,26 @@ enum SjzTasks {
 
     static func readonly(_ what: String) -> Error { McpError.tool("结审任务请到结审里\(what)") }
 
+    /// 任务说明里的时间：第一行形如「时间 10:00」。返回 (时间, 去掉这一行后的说明)
+    static func split(_ detail: String) -> (time: String?, content: String) {
+        guard detail.hasPrefix("时间 ") else { return (nil, detail) }
+        let lines = detail.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let first = lines[0].dropFirst(3).trimmingCharacters(in: .whitespaces)
+        let p = first.split(separator: ":").compactMap { Int($0) }
+        guard p.count == 2, first.split(separator: ":").count == 2, (0 ... 23).contains(p[0]), (0 ... 59).contains(p[1]) else { return (nil, detail) }
+        let rest = lines.count > 1 ? String(lines[1]) : ""
+        return (String(format: "%02d:%02d", p[0], p[1]), rest)
+    }
+
+    /// 把时间写回任务说明（没有时间就只留说明）
+    static func join(time: String?, content: String) -> String {
+        guard let time, !time.isEmpty else { return content }
+        return content.isEmpty ? "时间 " + time : "时间 " + time + "\n" + content
+    }
+
+    /// 本机上这条任务现在的样子（改动是先改本机的，别用调用方手里可能已经旧了的那份）
+    @MainActor static func latest(_ t: DidaTask) -> DidaTask { AppModel.current?.localTask(t.id) ?? t }
+
     static func make(_ t: SjzTaskLite) -> DidaTask {
         let level: Int
         switch t.priority {
@@ -672,8 +695,10 @@ enum SjzTasks {
         default: level = 3
         }
         let id = "\(prefix)\(t.project):\(t.id)"
-        return DidaTask(id: id, projectId: "\(prefix)\(t.project)", title: t.subject, content: t.detail,
-                        date: t.dueDate.isEmpty ? nil : t.dueDate, priority: level, tags: [SjzLocalTags.fixed] + SjzLocalTags.shared.tags(id), startDate: t.startDate, phase: t.phase)
+        let (time, content) = split(t.detail)
+        let date = t.dueDate.isEmpty ? nil : t.dueDate
+        return DidaTask(id: id, projectId: "\(prefix)\(t.project)", title: t.subject, content: content,
+                        date: date, time: date == nil ? nil : time, priority: level, tags: [SjzLocalTags.fixed] + SjzLocalTags.shared.tags(id), startDate: t.startDate, phase: t.phase)
     }
 
     static func parse(_ id: String) -> (project: String, task: String)? {

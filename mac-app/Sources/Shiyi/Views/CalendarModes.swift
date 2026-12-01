@@ -68,6 +68,18 @@ struct HourGridView: View {
 
     // MARK: Daily Note（带时间的记录按时间落在时间格上）
 
+    /// 时间格右侧 / 圆点里的一条：Daily Note 的记录，或有具体时间的结审事项
+    private struct StripEntry {
+        let time: String
+        let daily: DailyEntry?
+        let sjz: SjzCalItem?
+    }
+
+    private func stripEntries(_ d: String) -> [StripEntry] {
+        dailyEntries(d).map { StripEntry(time: $0.time, daily: $0, sjz: nil) }
+            + model.calSjzItems(on: d).filter { !$0.clock.isEmpty }.map { StripEntry(time: $0.clock, daily: nil, sjz: $0) }
+    }
+
     private func dailyEntries(_ d: String) -> [DailyEntry] {
         _ = dailyRev
         return (model.calendarDailyCache[d]?.day?.entries ?? []).filter { !$0.time.isEmpty }
@@ -96,8 +108,8 @@ struct HourGridView: View {
     }
 
     /// 日视图右侧的 Daily Note 列：每条按时间落点，撞在一起的往下顺延，不重叠
-    private func dailyLabels(_ entries: [DailyEntry]) -> [(entry: DailyEntry, y: CGFloat)] {
-        var out: [(entry: DailyEntry, y: CGFloat)] = []
+    private func dailyLabels(_ entries: [StripEntry]) -> [(entry: StripEntry, y: CGFloat)] {
+        var out: [(entry: StripEntry, y: CGFloat)] = []
         var bottom: CGFloat = -100
         for e in entries.sorted(by: { minutes($0.time) < minutes($1.time) }) {
             let y = max(CGFloat(minutes(e.time)) / 60 * rowH, bottom)
@@ -105,6 +117,28 @@ struct HourGridView: View {
             bottom = y + 18
         }
         return out
+    }
+
+    @ViewBuilder private func stripLabel(_ e: StripEntry, day: String) -> some View {
+        if let d = e.daily { dailyLabel(d, day: day) } else if let s = e.sjz { sjzLabel(s) }
+    }
+
+    /// 结审事项：和日记一样的一行，小图标用事项自己的颜色；点开预览
+    private func sjzLabel(_ s: SjzCalItem) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: s.icon).font(.system(size: 9)).foregroundStyle(s.color).frame(width: 8)
+            Text(s.clock).font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+            Text(s.title).font(.system(size: 11)).lineLimit(1).strikethrough(s.settled)
+                .foregroundStyle(s.settled ? Color.secondary : Color.primary)
+        }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 16)
+        .background(s.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { model.openCalItem(s) }
+        .calHover(.sjz(s))
+        .contextMenu { SjzCalMenu(item: s) }
+        .help(s.title + "\n" + s.subtitle)
     }
 
     private func dailyLabel(_ e: DailyEntry, day: String) -> some View {
@@ -123,8 +157,8 @@ struct HourGridView: View {
     }
 
     /// 周视图：列右边缘的小圆点，同一时段撞车的往左错开；悬停看内容，点一下选中这一天
-    private func dailyDots(_ entries: [DailyEntry], day: String, width: CGFloat) -> some View {
-        var laneList: [(DailyEntry, Int)] = []
+    private func dailyDots(_ entries: [StripEntry], day: String, width: CGFloat) -> some View {
+        var laneList: [(StripEntry, Int)] = []
         var recent: [(y: CGFloat, lane: Int)] = []
         for e in entries.sorted(by: { minutes($0.time) < minutes($1.time) }) {
             let y = CGFloat(minutes(e.time)) / 60 * rowH
@@ -137,10 +171,13 @@ struct HourGridView: View {
         let lanes = laneList
         return ForEach(Array(lanes.enumerated()), id: \.offset) { _, item in
             let y = CGFloat(minutes(item.0.time)) / 60 * rowH
-            Circle().fill(Brand.orange.opacity(item.0.struck ? 0.35 : 1)).frame(width: 7, height: 7)
+            let dotColor = item.0.sjz?.color ?? Brand.orange
+            let struck = item.0.daily?.struck ?? (item.0.sjz?.settled ?? false)
+            let tip = item.0.daily.map { "\(item.0.time)  \(firstLine($0.text))" } ?? "\(item.0.time)  \(item.0.sjz?.title ?? "")（\(item.0.sjz?.kindLabel ?? "")）"
+            Circle().fill(dotColor.opacity(struck ? 0.35 : 1)).frame(width: 7, height: 7)
                 .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor).opacity(0.8), lineWidth: 1))
                 .position(x: width - 8 - CGFloat(item.1) * 8, y: y)
-                .help("\(item.0.time)  \(firstLine(item.0.text))")
+                .help(tip)
                 .onTapGesture { model.selectCalendarDay(day) }
         }
     }
@@ -193,15 +230,23 @@ struct HourGridView: View {
     }
 
     private var allDayRow: some View {
-        HStack(alignment: .top, spacing: 0) {
+        // 周 / 日视图：有开始日、跨好几天的事项画成横条（日视图只有一列，横条占满整列并写出起止日期）。还没量出宽度时先不画，当普通色块显示
+        let colW = (gridW - gutter - CGFloat(days.count - 1)) / CGFloat(max(days.count, 1))
+        let layout = gridW > 0 && colW > 20
+            ? CalSpanLayout.make(days: days, bars: model.calBars(), maxLanes: 3) : CalSpanLayout()
+        return HStack(alignment: .top, spacing: 0) {
             Text("全天").font(.system(size: 10)).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 6).padding(.top, 6)
                 .frame(width: gutter)
-            ForEach(days, id: \.self) { d in
-                let allDay = model.calendarTasks(on: d).filter { $0.time == nil }
+            ForEach(Array(days.enumerated()), id: \.element) { ci, d in
+                let allDay = model.calendarTasks(on: d).filter { $0.time == nil && !layout.spannedIds.contains($0.id) }
                 let notes = model.calendarNotes[d]?.count ?? 0
+                // 有具体时间的结审事项（线索 / 想法 / 小结…）落在下面的时间格里；这里只放没有时间的，归成「N 份…」
+                let sjzGroups = SjzGroup.groups(model.calSjzItems(on: d).filter { $0.clock.isEmpty && !layout.spannedIds.contains($0.id) })
                 let holiday = model.holidays[d]
                 VStack(alignment: .leading, spacing: 2) {
+                    // 只给盖住这一列的横条留位置，没有条经过的列不留空
+                    if layout.lanes(at: ci) > 0 { Color.clear.frame(height: CGFloat(layout.lanes(at: ci)) * 18 - 2) }
                     if let h = holiday {
                         let tone = Color(red: 0.12, green: 0.55, blue: 0.86)
                         Text(h.name + (h.off ? "（休）" : "（班）"))
@@ -210,8 +255,9 @@ struct HourGridView: View {
                             .background(tone.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
                     }
                     ForEach(allDay.prefix(4)) { t in chip(t) }
-                    if allDay.count > 4 {
-                        Text("+\(allDay.count - 4)").font(.system(size: 10, weight: .heavy)).foregroundStyle(Brand.orangeDeep)
+                    let hiddenCount = allDay.count - min(allDay.count, 4)
+                    if hiddenCount > 0 {
+                        Text("+\(hiddenCount)").font(.system(size: 10, weight: .heavy)).foregroundStyle(Brand.orangeDeep)
                     }
                     let dn = dailyEntries(d).count
                     if dn > 0, days.count > 1 {
@@ -232,11 +278,17 @@ struct HourGridView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).frame(height: 16)
                         .padding(.horizontal, 5)
                     }
+                    ForEach(sjzGroups) { g in SjzCountChip(group: g).padding(.horizontal, -4) }
                 }
                 .padding(.horizontal, 2).padding(.vertical, 4)
                 .frame(maxWidth: .infinity, minHeight: 30, alignment: .topLeading)
                 .background(d == model.calendarDay && days.count > 1 ? Brand.orange.opacity(0.06) : .clear)
                 if d != days.last { Divider() }
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                ForEach(layout.spans) { sp in CalSpanBar(span: sp, colW: colW, gap: 1, x0: gutter, y0: 4, showRange: days.count == 1) }
             }
         }
     }
@@ -250,6 +302,7 @@ struct HourGridView: View {
             .background(CalendarPalette.color(t).opacity(t.done ? 0.12 : 0.26), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .modifier(DraggableWhenOpen(task: t))
             .onTapGesture { model.openTask(t) }
+            .calHover(.page(.task(t)))
             .contextMenu { TaskContextMenu(task: t) }
     }
 
@@ -299,7 +352,7 @@ struct HourGridView: View {
         let timed = model.calendarTasks(on: d).filter { $0.time != nil }
         let layout = place(timed)
         let selected = d == model.calendarDay && days.count > 1
-        let entries = dailyEntries(d)
+        let entries = stripEntries(d)
         return GeometryReader { geo in
             // 日视图：右边留一列放 Daily Note，待办在左边并排
             let strip: CGFloat = days.count == 1 && !entries.isEmpty ? min(max(geo.size.width * 0.38, 150), 280) : 0
@@ -356,7 +409,7 @@ struct HourGridView: View {
                     Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 0.5, height: rowH * 24)
                         .offset(x: geo.size.width - strip).allowsHitTesting(false)
                     ForEach(Array(dailyLabels(entries).enumerated()), id: \.offset) { _, item in
-                        dailyLabel(item.entry, day: d)
+                        stripLabel(item.entry, day: d)
                             .frame(width: strip - 8)
                             .offset(x: geo.size.width - strip + 4, y: item.y)
                     }
@@ -416,6 +469,7 @@ struct HourGridView: View {
         }
         .modifier(DraggableWhenOpen(task: t))
         .onTapGesture { model.openTask(t) }
+        .calHover(.page(.task(t)))
         .contextMenu { TaskContextMenu(task: t) }
     }
 }
@@ -428,10 +482,16 @@ struct YearView: View {
     private var year: Int { Day.cal.component(.year, from: model.calendarMonth) }
 
     var body: some View {
-        ScrollView {
+        // 整年按同一把尺子算活跃程度，月与月之间的浓淡才能比
+        let allDays = (1 ... 12).flatMap { m -> [String] in
+            let first = Day.cal.date(from: DateComponents(year: year, month: m, day: 1)) ?? Date()
+            return AppModel.calendarGrid(for: first).filter { Int($0.dropFirst(5).prefix(2)) == m }
+        }
+        let mixes = model.calMixes(days: allDays)
+        return ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 18, alignment: .top)], spacing: 22) {
                 ForEach(1 ... 12, id: \.self) { m in
-                    MiniMonth(year: year, month: m)
+                    MiniMonth(year: year, month: m, mixes: mixes)
                 }
             }
             .padding(20)
@@ -443,6 +503,7 @@ private struct MiniMonth: View {
     @EnvironmentObject var model: AppModel
     let year: Int
     let month: Int
+    let mixes: [String: DayMix]
 
     private var first: Date { Day.cal.date(from: DateComponents(year: year, month: month, day: 1)) ?? Date() }
     private var days: [String] { AppModel.calendarGrid(for: first) }
@@ -471,7 +532,7 @@ private struct MiniMonth: View {
             ForEach(rows, id: \.self) { r in
                 HStack(spacing: 0) {
                     ForEach(0 ..< 7, id: \.self) { c in
-                        cell(cells[r * 7 + c], weekend: c >= 5)
+                        cell(cells[r * 7 + c], weekend: c >= 5, mix: mixes[cells[r * 7 + c]] ?? DayMix())
                     }
                 }
             }
@@ -480,7 +541,7 @@ private struct MiniMonth: View {
 
     private func inMonth(_ d: String) -> Bool { Int(d.dropFirst(5).prefix(2)) == month }
 
-    @ViewBuilder private func cell(_ d: String, weekend: Bool) -> some View {
+    @ViewBuilder private func cell(_ d: String, weekend: Bool, mix: DayMix) -> some View {
         if inMonth(d) {
             let isToday = d == Day.today()
             let selected = d == model.calendarDay
@@ -494,9 +555,13 @@ private struct MiniMonth: View {
                     if isToday { Circle().fill(Color.red).frame(width: 22, height: 22) }
                     else if selected { Circle().stroke(Brand.orange, lineWidth: 1.5).frame(width: 22, height: 22) }
                 }
+                .background {
+                    // 渲染图：和月视图一样，按这一天的构成调底色
+                    if !mix.isEmpty { DayMixBackground(mix: mix).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)).padding(1) }
+                }
                 .contentShape(Rectangle())
                 .onTapGesture { model.selectCalendarDay(d, mode: .day) }
-                .help(DayInfo.of(d, holiday: h).detail())
+                .help(DayInfo.of(d, holiday: h).detail() + (mix.isEmpty ? "" : "\n" + mix.summary))
         } else {
             Color.clear.frame(maxWidth: .infinity, minHeight: 24)
         }

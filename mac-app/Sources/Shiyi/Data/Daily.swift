@@ -172,7 +172,7 @@ final class DailyService: @unchecked Sendable {
 
     /// 手动刷新时：过去的日子也重读
     func clearPast() {
-        lock.withLock { pastDays.removeAll(); diskLoaded = true }
+        lock.withLock { pastDays.removeAll(); diskLoaded = true; idsCache = nil }
         LocalStore.remove("daily-past.json")
     }
     private static let parallel = 4
@@ -184,18 +184,29 @@ final class DailyService: @unchecked Sendable {
         return RX("s$", multiline: false).replace(in: a, with: "")
     }
 
+    /// Daily Notes 文件夹本身基本不变：找到后记 10 分钟，别每次读 Daily Note 都先列一遍文件夹
+    private var folderCache: (at: Date, folder: IdeashellApi.Folder?)?
+    /// 文件夹里「日期 → 笔记 id」的清单：日历切视图 / 换日期时反复要用，45 秒内直接用上次的；写入时作废
+    private var idsCache: (at: Date, ids: [String: String])?
+
     private func findFolder() async throws -> IdeashellApi.Folder? {
+        if let c = lock.withLock({ folderCache }), c.folder != nil, Date().timeIntervalSince(c.at) < 600 { return c.folder }
         let folders = try await api.listFolders()
         let wanted = Self.normalize("Daily Notes")
-        return folders.first { Self.normalize($0.name) == wanted }
+        let hit = folders.first { Self.normalize($0.name) == wanted }
             ?? folders.first { Self.normalize($0.name) == "dailynote" }
+        lock.withLock { folderCache = (Date(), hit) }
+        return hit
     }
+
+    private func dropListCache() { lock.withLock { idsCache = nil } }
 
     /// 追加一条到 [at] 那天的 Daily Note（没有就创建，文件夹也按需创建）。条目时间用「记录时间」
     func append(_ text: String, at: Date, images: [(name: String, data: Data)] = []) async throws {
         let date = Day.string(at)
         let c = Day.cal.dateComponents([.hour, .minute], from: at)
         let stamp = date + " " + String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        dropListCache()
         loadDiskIfNeeded()
         lock.withLock { _ = pastDays.removeValue(forKey: date) }
         saveDisk()
@@ -222,6 +233,7 @@ final class DailyService: @unchecked Sendable {
     /// 删除 [date] 那天 Daily Note 里的一条日记；返回是否真的删掉了
     func deleteEntry(date: String, entry: DailyEntry) async throws -> Bool {
         loadDiskIfNeeded()
+        dropListCache()
         lock.withLock { _ = pastDays.removeValue(forKey: date) }
         saveDisk()
         let ids = try await list(from: date, to: date)
@@ -234,14 +246,18 @@ final class DailyService: @unchecked Sendable {
 
     /// 文件夹里按标题日期倒序的 Daily Note：日期 yyyy-MM-dd → 笔记 id
     private func list(from: String, to: String) async throws -> [String: String] {
+        if let c = lock.withLock({ idsCache }), Date().timeIntervalSince(c.at) < 45 {
+            return c.ids.filter { $0.key >= from && $0.key <= to }
+        }
         guard let folder = try await findFolder() else { return [:] }
         let dateRE = RX("[0-9]{4}-[0-9]{2}-[0-9]{2}", multiline: false)
-        var ids: [String: String] = [:]
+        var all: [String: String] = [:]
         for n in try await api.notesInFolder(folder.id) {
-            guard let d = dateRE.first(in: n.title).map({ $0.group(0) }), d >= from, d <= to, ids[d] == nil else { continue }
-            ids[d] = n.id
+            guard let d = dateRE.first(in: n.title).map({ $0.group(0) }), all[d] == nil else { continue }
+            all[d] = n.id
         }
-        return ids
+        lock.withLock { idsCache = (Date(), all) }
+        return all.filter { $0.key >= from && $0.key <= to }
     }
 
     /// [from]..[to] 之间每天的 Daily Note（含按时间戳拆开的条目）；没有 Daily Note 的天不在结果里。读失败的那一天跳过

@@ -21,18 +21,24 @@ enum Brand {
  * 待办可以交互：点节点直接勾选完成（再点恢复）。单击一行选中，空格预览，双击弹出完整页面。
  */
 
-private enum RiverKind { case daily, note, todo, todoDone, todoOverdue }
+private enum RiverKind { case daily, note, todo, todoDone, todoOverdue, sjz, ongoing }
 
 private enum RiverRow: Identifiable {
     case daily(DailyEntry, noteId: String?, index: Int)
     case note(NoteInfo)
     case todo(DidaTask, clock: String, overdue: Bool)
+    /// 结审的线索 / 想法 / 取证单 / 资料清单 / 小结 / 文书更新（只读）
+    case sjz(SjzCalItem)
+    /// 正处在某条跨天事项（甘特条）中间的这一天
+    case ongoing(CalBar, day: String)
 
     var id: String {
         switch self {
         case let .daily(e, _, i): return "d\(i)-\(e.time)"
         case let .note(n): return "n" + n.id
         case let .todo(t, _, _): return "t" + t.id
+        case let .sjz(s): return "s" + s.id
+        case let .ongoing(b, _): return "o" + b.id
         }
     }
 
@@ -42,6 +48,8 @@ private enum RiverRow: Identifiable {
         case let .daily(e, _, _): return e.time
         case let .note(n): return n.clock ?? ""
         case let .todo(_, c, _): return c
+        case let .sjz(s): return s.clock
+        case .ongoing: return ""
         }
     }
 }
@@ -50,16 +58,20 @@ private enum RiverRow: Identifiable {
 
 private enum RiverRows {
     /// 当天的所有行：全天（没有具体时间）的待办排在最上面，其余按时间从早到晚（早的在上）
-    static func make(_ day: DayBucket, today: String) -> [RiverRow] {
+    static func make(_ day: DayBucket, today: String, sjz: [SjzCalItem] = [], ongoing: [CalBar] = []) -> [RiverRow] {
         var r: [RiverRow] = []
         for (i, e) in day.daily.enumerated() { r.append(.daily(e, noteId: day.dailyNoteId, index: i)) }
         for n in day.notes { r.append(.note(n)) }
         for t in day.todos { r.append(.todo(t, clock: todoClock(t), overdue: isOverdue(t, day: day.date, today: today))) }
-        return r.sorted {
-            let a = $0.clock.isEmpty, b = $1.clock.isEmpty
+        for b in ongoing { r.append(.ongoing(b, day: day.date)) }
+        for s in sjz { r.append(.sjz(s)) }
+        // 稳定排序：同一时刻（尤其是都没有具体时间的）保持上面加入的先后
+        return r.enumerated().sorted {
+            let a = $0.element.clock.isEmpty, b = $1.element.clock.isEmpty
             if a != b { return a }
-            return $0.clock < $1.clock
-        }
+            if $0.element.clock != $1.element.clock { return $0.element.clock < $1.element.clock }
+            return $0.offset < $1.offset
+        }.map(\.element)
     }
 
     /// 待办的时间：做完的用完成时刻，没做完的用计划时刻
@@ -86,9 +98,11 @@ private enum RiverRows {
 /// 单击选中，空格弹出预览浮窗，双击弹出完整页面；待办的节点可以直接勾选完成。
 struct DayRiverList: View {
     let day: DayBucket
+    var sjz: [SjzCalItem] = []
+    var ongoing: [CalBar] = []
 
     var body: some View {
-        let list = RiverRows.make(day, today: Day.today())
+        let list = RiverRows.make(day, today: Day.today(), sjz: sjz, ongoing: ongoing)
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(list.enumerated()), id: \.element.id) { i, row in
                 switch row {
@@ -98,6 +112,10 @@ struct DayRiverList: View {
                     NoteLine(note: n, first: i == 0, last: i == list.count - 1)
                 case let .todo(t, clock, overdue):
                     TodoLine(task: t, clock: clock, overdue: overdue, first: i == 0, last: i == list.count - 1)
+                case let .sjz(s):
+                    SjzLine(item: s, first: i == 0, last: i == list.count - 1)
+                case let .ongoing(b, d):
+                    OngoingLine(bar: b, day: d, first: i == 0, last: i == list.count - 1)
                 }
             }
         }
@@ -117,6 +135,9 @@ private struct TimelineRow<Content: View>: View {
     let first: Bool
     let last: Bool
     var allDay = false
+    /// 结审事项 / 进行中：节点和时间用自己的颜色；hollow = 空心（编辑节点）
+    var tint: Color?
+    var hollow = false
     var selected = false
     var onClick: (() -> Void)?
     var onDoubleClick: (() -> Void)?
@@ -125,7 +146,7 @@ private struct TimelineRow<Content: View>: View {
 
     @State private var hovering = false
 
-    private var accent: Color { kind == .todoOverdue ? .red : Brand.orange }
+    private var accent: Color { kind == .todoOverdue ? .red : (tint ?? Brand.orange) }
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -201,6 +222,18 @@ private struct TimelineRow<Content: View>: View {
             case .todoDone:
                 let rect = CGRect(x: x - 5.5, y: nodeY - 5.5, width: 11, height: 11)
                 ctx.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(Color.secondary))
+            case .sjz:
+                // 菱形：结审的事项；编辑节点画成空心
+                let r: CGFloat = 6.5
+                var d = Path()
+                d.move(to: CGPoint(x: x, y: nodeY - r)); d.addLine(to: CGPoint(x: x + r, y: nodeY))
+                d.addLine(to: CGPoint(x: x, y: nodeY + r)); d.addLine(to: CGPoint(x: x - r, y: nodeY)); d.closeSubpath()
+                let c = tint ?? ink
+                if hollow { ctx.stroke(d, with: .color(c), style: StrokeStyle(lineWidth: 2.2, lineJoin: .round)) }
+                else { ctx.fill(d, with: .color(c)); ctx.stroke(d, with: .color(c), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round)) }
+            case .ongoing:
+                // 空心圆环：跨天事项正在进行
+                ctx.stroke(Path(ellipseIn: CGRect(x: x - 5.5, y: nodeY - 5.5, width: 11, height: 11)), with: .color(tint ?? ink), lineWidth: 2.5)
             }
         }
         .allowsHitTesting(false)
@@ -234,6 +267,7 @@ private struct DailyLine: View {
                     .textSelection(.disabled)
             }
         }
+        .modifier(DailyHover(noteId: noteId))
         .contextMenu {
             Button("复制这条") { model.copy(entry.text) }
             Button("新建笔记…") { model.newNoteDraft = NewNoteDraft(title: entry.text) }
@@ -248,6 +282,80 @@ private struct DailyLine: View {
             Divider()
             Button("删除这条日记…", role: .destructive) { model.requestDelete(.daily(date: date, entry: entry, noteId: noteId)) }
         }
+    }
+}
+
+/// 日记行：停在上面按空格预览当天的 Daily Note
+private struct DailyHover: ViewModifier {
+    let noteId: String?
+    func body(content: Content) -> some View {
+        if let id = noteId { content.calHover(.page(.note(NoteRef(id: id, fallbackTitle: "Daily Note")))) } else { content }
+    }
+}
+
+/// 结审事项：和日记 / 笔记 / 待办排在同一条线上（菱形节点，颜色按类型）；停着按空格预览
+private struct SjzLine: View {
+    @EnvironmentObject var model: AppModel
+    let item: SjzCalItem
+    let first: Bool
+    let last: Bool
+
+    var body: some View {
+        TimelineRow(
+            clock: item.clock, kind: .sjz, first: first, last: last,
+            allDay: item.clock.isEmpty,
+            tint: item.overdue ? .red : item.color,
+            hollow: item.edited && item.kind != .doc,
+            onClick: { model.openCalItem(item) },
+            onDoubleClick: { model.openCalItemInSjz(item) }
+        ) {
+            Text(item.title)
+                .font(.system(size: 14, weight: .semibold))
+                .strikethrough(item.settled)
+                .foregroundStyle(item.settled ? Color.secondary : Color.primary)
+                .lineLimit(2)
+            Text(item.subtitle).font(.caption).foregroundStyle(item.overdue ? Color.red : Color.secondary).lineLimit(1).truncationMode(.tail)
+        }
+        .calHover(.sjz(item))
+        .contextMenu { SjzCalMenu(item: item) }
+    }
+}
+
+/// 进行中的跨天事项（对应日历里的甘特横条）：当天处在中间时，也在这条线上留一个节点
+private struct OngoingLine: View {
+    @EnvironmentObject var model: AppModel
+    let bar: CalBar
+    let day: String
+    let first: Bool
+    let last: Bool
+
+    var body: some View {
+        let total = Day.diff(bar.start, bar.end) + 1
+        let nth = Day.diff(bar.start, day) + 1
+        let tone = bar.overdue ? Color.red : bar.color
+        TimelineRow(
+            clock: "", kind: .ongoing, first: first, last: last, allDay: true, tint: tone,
+            onClick: { if let t = bar.task { model.openTask(t) } else if let it = bar.item { model.openCalItem(it) } },
+            onDoubleClick: { if let t = bar.task { model.present(.task(t)) } else if let it = bar.item { model.openCalItemInSjz(it) } }
+        ) {
+            Text(bar.title)
+                .font(.system(size: 14, weight: .semibold))
+                .strikethrough(bar.done)
+                .foregroundStyle(bar.done ? Color.secondary : Color.primary)
+                .lineLimit(2)
+            Text("进行中 · \(bar.start.dropFirst(5)) → \(bar.end.dropFirst(5)) · 第 \(nth) / \(total) 天")
+                .font(.caption).foregroundStyle(bar.overdue ? Color.red : Color.secondary).lineLimit(1)
+        }
+        .modifier(BarHoverRow(bar: bar))
+    }
+}
+
+private struct BarHoverRow: ViewModifier {
+    let bar: CalBar
+    func body(content: Content) -> some View {
+        if let t = bar.task { content.calHover(.page(.task(t))) }
+        else if let it = bar.item { content.calHover(.sjz(it)) }
+        else { content }
     }
 }
 
@@ -271,6 +379,7 @@ private struct NoteLine: View {
                 }
             }
         }
+        .calHover(.page(.note(NoteRef(id: note.id, fallbackTitle: note.title))))
         .contextMenu {
             Button("预览") { model.riverPreview(.note(NoteRef(id: note.id, fallbackTitle: note.title))) }
             Button("弹出") { model.openNote(note.id, title: note.title) }
@@ -312,6 +421,7 @@ private struct TodoLine: View {
                 }
             }
         }
+        .calHover(.page(.task(task)))
         .contextMenu {
             Button("预览") { model.riverPreview(.task(task)) }
             TaskContextMenu(task: task)

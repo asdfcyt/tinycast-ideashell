@@ -30,6 +30,9 @@ final class SjzSyncQueue {
             case .complete: fields["status"] = "completed"
             case .reopen: fields["status"] = "pending"
             case let .due(d): fields["dueDate"] = d
+            case let .schedule(d, t, c):
+                fields["dueDate"] = d
+                fields["description"] = SjzTasks.join(time: d.isEmpty ? nil : t, content: c)
             case let .priority(n): fields["priority"] = n >= 5 ? "high" : n >= 3 ? "medium" : "low"
             case let .details(t, c):
                 if let t { fields["subject"] = t }

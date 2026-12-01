@@ -395,8 +395,10 @@ struct SjzApi {
     }
 
     /// 项目文书中心：当前审计阶段 + 按阶段列出各类文书的成果（只有编号 / 标题 / 状态，不含正文）
-    func documents(project: String) async throws -> SjzDocs {
-        let r = try await call("list_documents", ["project": project])
+    func documents(project: String, perType: Int? = nil) async throws -> SjzDocs {
+        var args: JSON = ["project": project]
+        if let perType { args["perType"] = perType }
+        let r = try await call("list_documents", args)
         var d = SjzDocs()
         d.phase = (r["phase"] as? String) ?? ""
         d.phases = ((r["phases"] as? [JSON]) ?? []).map { p in
@@ -737,6 +739,10 @@ struct SjzCapture: Identifiable, Hashable {
     var isSummary: Bool { kind == "summary" }
     var statusLabel: String { ["pending": "待核实", "verified": "已核实", "excluded": "已排除", "converted": "已出取证单", "draft": "草稿", "sent": "已发出", "recalled": "已收回"][status] ?? "" }
     var date: Date? { ISO8601DateFormatter().date(from: at) ?? SjzCapture.fallback.date(from: at) }
+    /// 最近一次编辑的时间（没编辑过是 nil）
+    var editedDate: Date? {
+        editedAt.isEmpty ? nil : ISO8601DateFormatter().date(from: editedAt) ?? SjzCapture.fallback.date(from: editedAt)
+    }
     private static let fallback: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

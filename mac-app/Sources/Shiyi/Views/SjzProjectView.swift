@@ -28,6 +28,7 @@ struct SjzProjectDetailView: View {
     @State private var newTitle = ""
     @State private var newDue = ""
     @State private var newStart = ""
+    @State private var newTime = ""
     @State private var adding = false
 
     private var stat: SjzProjectStat? { model.sjzOverview?.projects.first { $0.name == name } }
@@ -190,6 +191,8 @@ struct SjzProjectDetailView: View {
                 .help("计划开始日（甘特图横条的起点）")
             DayPickerButton(title: "截止", icon: "calendar", value: $newDue)
                 .help("截止日")
+            TimePickerButton(value: $newTime)
+                .help("具体时间（不填就是全天；没选截止日时按今天）")
             Button("添加") { Task { await addTask() } }
                 .disabled(newTitle.trimmed.isEmpty)
         }
@@ -202,12 +205,14 @@ struct SjzProjectDetailView: View {
         let t = newTitle.trimmed
         guard !t.isEmpty else { return }
         if !newStart.isEmpty, !newDue.isEmpty, newStart > newDue { model.showNotice("开始日不能晚于截止日"); return }
-        let start = newStart, due = newDue
+        let start = newStart, time = newTime.isEmpty ? nil : newTime
+        let due = newDue.isEmpty && time != nil ? Day.today() : newDue
         // 先清空输入框、任务立刻出现在列表里；写进结审在后台完成，可以连续添加
         newTitle = ""
         newDue = ""
         newStart = ""
-        await model.sjzAddTask(project: name, subject: t, startDate: start, dueDate: due)
+        newTime = ""
+        await model.sjzAddTask(project: name, subject: t, startDate: start, dueDate: due, time: time)
     }
 
     private var statsRow: some View {
@@ -1426,6 +1431,53 @@ struct DayPickerButton: View {
                 value = picked
                 open = false
             }
+        }
+    }
+}
+
+/// 选一个具体时间（HH:mm）；不选就是全天
+struct TimePickerButton: View {
+    @Binding var value: String
+    @State private var open = false
+    @State private var picked = Date()
+
+    private static func date(_ s: String) -> Date? {
+        let p = s.split(separator: ":").compactMap { Int($0) }
+        guard p.count == 2 else { return nil }
+        return Calendar.current.date(bySettingHour: p[0], minute: p[1], second: 0, of: Date())
+    }
+
+    var body: some View {
+        Button {
+            picked = Self.date(value) ?? Self.date("09:00") ?? Date()
+            open = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "clock").font(.system(size: 11))
+                Text(value.isEmpty ? "时间" : value).monospacedDigit()
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(value.isEmpty ? Color.secondary : Brand.orange)
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(value.isEmpty ? Color.primary.opacity(0.06) : Brand.orange.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(spacing: 12) {
+                DatePicker("", selection: $picked, displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.stepperField).labelsHidden()
+                HStack {
+                    Button("清除") { value = ""; open = false }
+                    Spacer()
+                    Button("确定") {
+                        let c = Calendar.current.dateComponents([.hour, .minute], from: picked)
+                        value = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+                        open = false
+                    }
+                    .buttonStyle(.borderedProminent).tint(Brand.orange)
+                }
+            }
+            .padding(14).frame(width: 190)
         }
     }
 }

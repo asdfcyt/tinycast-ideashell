@@ -232,7 +232,13 @@ final class AppModel: ObservableObject {
     @Changed var calendarLoading = false
     /// 日历已读过的日期范围（及读取时间），用来判断切到周 / 日视图时要不要重读
     var calendarCover: (from: String, to: String, at: Date)?
+    /// 鼠标现在停在日历里的哪一条上（不发布、不触发重画）：按空格直接预览它，不用先点一下
+    var calHover: CalHover?
     @Changed var calendarError: String?
+    /// 日历里的结审数据（线索 / 想法 / 取证单 / 资料清单 / 小结）：只读展示，只放在内存里，不写进滴答 / 闪念贝壳
+    @Changed var sjzCalItems: [SjzCalItem] = []
+    var sjzCalAt: Date?
+    var sjzCalLoading = false
 
     // 快速记录
     @Published var showQuickAdd = false
@@ -277,6 +283,9 @@ final class AppModel: ObservableObject {
     /// 日历右侧每一天的 Daily Note 缓存（day = 当时读到的内容；tick = 读的时候的 calendarLoadTick）：
     /// 切走再切回来、切回看过的那天，直接用它画，后台悄悄校对，不再先清空再重读
     var calendarDailyCache: [String: (day: DailyDay?, tick: Int, at: Date)] = [:]
+    /// 月视图后台读回日记条数后 +1，让格子的渲染图重画
+    @Published var calendarDailyRev = 0
+    var gridDailyBusy = false
 
     // 日历：法定节假日 / 调休
     @Changed var holidays: [String: HolidayEntry] = [:]
@@ -292,7 +301,7 @@ final class AppModel: ObservableObject {
 
     init() {
         let cred = credentials
-        let im = McpClient(endpoint: McpEndpoints.ideashell) { cred.ideashellKey }
+        let im = McpClient(endpoint: McpEndpoints.ideashell, minInterval: 0.25) { cred.ideashellKey }
         let dm = McpClient(endpoint: McpEndpoints.dida) { cred.didaToken }
         ideashellMcp = im
         didaMcp = dm
@@ -965,7 +974,13 @@ final class AppModel: ObservableObject {
                 calendarError = (calendarError.map { $0 + "；" } ?? "") + "笔记读取失败：" + error.localizedDescription
             }
         }
-        if calendarError == nil {
+        if calendarError != nil {
+            // 读失败（比如被限流）：已经有一份还新的就别动；没有就记一个「很快过期」的标记，
+            // 这样接下来 20 秒内连点日 / 周 / 月不会再去撞接口，之后再点会自动重试
+            if calendarCover == nil || Date().timeIntervalSince(calendarCover!.at) >= 900 {
+                calendarCover = (from, to, Date().addingTimeInterval(-880))
+            }
+        } else {
             saveCalendarCache()
             // 和上次读的范围相连 / 重叠且还新，就合并成一个更大的范围
             if let c = calendarCover, Date().timeIntervalSince(c.at) < 900, c.to >= Day.add(from, days: -1), c.from <= Day.add(to, days: 1) {
@@ -976,13 +991,36 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 月视图：后台把这个月格子里每天的 Daily Note 读回来（只为统计日记条数，画渲染图用）；过去的日子本机缓存，之后基本不发请求
+    func loadGridDaily() async {
+        guard calendarMode == .month, hasIdeashell, !gridDailyBusy else { return }
+        let days = calendarVisibleDays()
+        guard let first = days.first, let last = days.last else { return }
+        let tick = calendarLoadTick
+        let fresh = days.allSatisfy { d in
+            if let c = calendarDailyCache[d], Date().timeIntervalSince(c.at) < 120 { return true }
+            return false
+        }
+        if fresh { return }
+        gridDailyBusy = true
+        defer { gridDailyBusy = false }
+        guard let r = try? await daily.days(from: first, to: last) else { return }
+        var changed = false
+        for d in days {
+            let new = r[d]
+            if calendarDailyCache[d]?.day != new { changed = true }
+            calendarDailyCache[d] = (new, tick, Date())
+        }
+        if changed { calendarDailyRev += 1 }
+    }
+
     /// 任务落在哪一天：有计划日按计划日，否则（已完成的无日期任务）按完成日
     func taskDay(_ t: DidaTask) -> String? {
         t.date ?? t.completedDate.map(Day.string)
     }
 
     func calendarTasks(on day: String) -> [DidaTask] {
-        calendarTasks.values.filter { taskDay($0) == day }.sorted {
+        calTaskPool.filter { taskDay($0) == day }.sorted {
             if $0.done != $1.done { return !$0.done }
             let a = $0.time ?? "", b = $1.time ?? ""
             return a != b ? a < b : $0.priority > $1.priority

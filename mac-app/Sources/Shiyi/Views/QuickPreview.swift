@@ -3,6 +3,54 @@ import SwiftUI
 
 /// 日历里的「预览」：和结审记录的空格预览一样的独立浮窗——半透明磨砂底、可拖动、可缩放，
 /// 空格 / Esc 关闭，回车（或右上角「打开」）转到完整页面。全局只有一个：开着的时候再点别的条目，只换里面的内容。
+/// 日历里鼠标停着的那一条
+enum CalHover: Equatable {
+    case page(SheetPage)
+    case sjz(SjzCalItem)
+}
+
+/// 鼠标停在这一条上就记下来，离开 / 消失就清掉；日历的空格键用它决定预览谁
+struct CalHoverModifier: ViewModifier {
+    @EnvironmentObject var model: AppModel
+    let target: CalHover
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                if inside { model.calHover = target } else if model.calHover == target { model.calHover = nil }
+            }
+            .onDisappear { if model.calHover == target { model.calHover = nil } }
+    }
+}
+
+extension View {
+    func calHover(_ t: CalHover) -> some View { modifier(CalHoverModifier(target: t)) }
+}
+
+extension AppModel {
+    /// 空格：预览鼠标停着的那一条。返回 false 表示这一条没有预览（比如取证单），按键放行
+    func previewHovered(_ h: CalHover) -> Bool {
+        switch h {
+        case let .page(p):
+            QuickPreviewWindow.shared.toggle(p, model: self)
+            return true
+        case let .sjz(it):
+            switch it.kind {
+            case .clue, .idea:
+                guard let c = it.capture else { return false }
+                toggleSjzPreview(project: it.project, capture: c)
+                return true
+            case .summary:
+                guard let s = it.summary else { return false }
+                toggleSjzPreview(project: it.project, capture: s.asCapture)
+                return true
+            case .evidence, .dataRequest, .doc:
+                return false
+            }
+        }
+    }
+}
+
 @MainActor
 final class QuickPreviewState: ObservableObject {
     @Published var page: SheetPage?

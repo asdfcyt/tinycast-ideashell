@@ -13,6 +13,7 @@ struct TaskEditSheet: View {
     @State private var startStr: String
     @State private var phaseKey: String
     @State private var dueStr: String
+    @State private var timeStr: String
     @FocusState private var titleFocused: Bool
 
     init(task: DidaTask) {
@@ -24,6 +25,7 @@ struct TaskEditSheet: View {
         _startStr = State(initialValue: task.startDate ?? "")
         _phaseKey = State(initialValue: task.phase ?? "")
         _dueStr = State(initialValue: task.date ?? "")
+        _timeStr = State(initialValue: task.time ?? "")
     }
 
     private var parsedTags: [String] {
@@ -42,7 +44,7 @@ struct TaskEditSheet: View {
     private var tagsChanged: Bool { parsedTags != originalTags }
     private var newStart: String? { startStr.isEmpty ? nil : startStr }
     private var startChanged: Bool { isSjz && newStart != task.startDate }
-    private var dueChanged: Bool { isSjz && dueStr != (task.date ?? "") }
+    private var dueChanged: Bool { isSjz && (dueStr != (task.date ?? "") || timeStr != (task.time ?? "")) }
     private var phaseChanged: Bool { isSjz && !phaseKey.isEmpty && phaseKey != (task.phase ?? "") }
     private static let phases: [(String, String)] = [("preparation", "审前准备"), ("implementation", "审计实施"), ("reporting", "报告与处理"), ("rectification", "整改跟踪")]
     private var datesInvalid: Bool { isSjz && !startStr.isEmpty && !dueStr.isEmpty && startStr > dueStr }
@@ -70,6 +72,7 @@ struct TaskEditSheet: View {
                     HStack(spacing: 14) {
                         DayPickerButton(title: "开始", icon: "flag", value: $startStr)
                         DayPickerButton(title: "截止", icon: "calendar", value: $dueStr)
+                        TimePickerButton(value: $timeStr)
                         if datesInvalid { Text("开始日晚于截止日").font(.caption).foregroundStyle(.red) }
                         Spacer()
                     }
@@ -122,7 +125,7 @@ struct TaskEditSheet: View {
     private func save() {
         saving = true
         let t = title.trimmed, c = content, g = parsedTags
-        let start = newStart, startChanged = startChanged, dueChanged = dueChanged, phaseChanged = phaseChanged, phase = phaseKey, due = dueStr, textChanged = t != task.cleanTitle || c != task.content || (!isSjz && g != task.tags)
+        let start = newStart, startChanged = startChanged, dueChanged = dueChanged, phaseChanged = phaseChanged, phase = phaseKey, time = timeStr.isEmpty ? nil : timeStr, due = dueStr.isEmpty && !timeStr.isEmpty ? Day.today() : dueStr, textChanged = t != task.cleanTitle || c != task.content || (!isSjz && g != task.tags)
         let sjzTagsChanged = isSjz && tagsChanged
         Task {
             if textChanged || !isSjz { await model.edit(task, .details(title: t, content: c, tags: g)) }
@@ -132,7 +135,7 @@ struct TaskEditSheet: View {
             }
             if startChanged { await model.edit(task, .startDate(start)) }
             if phaseChanged { await model.edit(task, .phase(phase)) }
-            if dueChanged { await model.edit(task, due.isEmpty ? .clearDate : .schedule(date: due, time: nil)) }
+            if dueChanged { await model.edit(task, due.isEmpty ? .clearDate : .schedule(date: due, time: time)) }
             saving = false
             dismiss()
         }
