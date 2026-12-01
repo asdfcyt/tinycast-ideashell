@@ -10,11 +10,13 @@ import SwiftUI
 /// 自己解析行内格式，不用系统的 Markdown：CommonMark 规定 `**「词」**` 后面紧跟汉字时不算加粗，
 /// 而中文回答里这种写法非常常见（系统会把星号原样显示出来）。
 enum AIInline {
-    // 1 加粗  2 代码  3 链接文字  4 链接地址  5 斜体
+    // 1 加粗  2 代码  3 链接文字  4 链接地址  5 斜体  6 出处编号 [3]
     private static let regex = try! NSRegularExpression(
-        pattern: #"\*\*(?=\S)(.+?)(?<=\S)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?://[^)\s]+)\)|(?<![*\w])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![*\w])"#)
+        pattern: #"\*\*(?=\S)(.+?)(?<=\S)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\((https?://[^)\s]+)\)|(?<![*\w])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![*\w])|\[(\d{1,3})\](?!\()"#)
 
-    static func render(_ s: String) -> AttributedString {
+    /// `cites`：这篇文章一共有多少段。大于 0 时，回答里的 [3] 变成可点的出处标记（点了跳回原文第 3 段）；
+    /// 编号超出范围的当普通文字。
+    static func render(_ s: String, cites: Int = 0) -> AttributedString {
         let ns = s as NSString
         var out = AttributedString()
         var last = 0
@@ -28,7 +30,7 @@ enum AIInline {
                 return r.location == NSNotFound ? nil : ns.substring(with: r)
             }
             if let b = g(1) {
-                out += styled(render(b), .stronglyEmphasized)
+                out += styled(render(b, cites: cites), .stronglyEmphasized)
             } else if let c = g(2) {
                 var a = AttributedString(c)
                 a.inlinePresentationIntent = .code
@@ -38,7 +40,17 @@ enum AIInline {
                 a.link = url
                 out += a
             } else if let i = g(5) {
-                out += styled(render(i), .emphasized)
+                out += styled(render(i, cites: cites), .emphasized)
+            } else if let n = g(6) {
+                if cites > 0, let k = Int(n), (1...cites).contains(k), let url = URL(string: "shiyi-cite://\(k)") {
+                    var a = AttributedString("[\(k)]")
+                    a.link = url
+                    a.font = .system(size: 10.5, weight: .semibold)
+                    a.baselineOffset = 3
+                    out += a
+                } else {
+                    out += AttributedString("[\(n)]")
+                }
             }
         }
         if last < ns.length { out += AttributedString(ns.substring(from: last)) }
@@ -57,6 +69,8 @@ enum AIInline {
 
 struct AIMarkdown: View {
     let text: String
+    /// 文章总段数（>0 时 [n] 出处标记可点）
+    var cites = 0
 
     private enum Kind {
         case para, head(Int), bullet(Int), num(Int, String), quote, code, rule, table
@@ -170,26 +184,26 @@ struct AIMarkdown: View {
     @ViewBuilder private func view(_ b: Block) -> some View {
         switch b.kind {
         case .para:
-            Text(AIInline.render(b.text)).font(.system(size: 14)).lineSpacing(5)
+            Text(AIInline.render(b.text, cites: cites)).font(.system(size: 14)).lineSpacing(5)
         case let .head(level):
-            Text(AIInline.render(b.text))
+            Text(AIInline.render(b.text, cites: cites))
                 .font(.system(size: level == 1 ? 16.5 : level == 2 ? 15.5 : 14.5, weight: level <= 2 ? .bold : .semibold))
                 .lineSpacing(3)
         case let .bullet(level):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(level == 0 ? "•" : "◦").font(.system(size: 14, weight: .bold)).foregroundStyle(Brand.orange).frame(width: 10)
-                Text(AIInline.render(b.text)).font(.system(size: 14)).lineSpacing(5)
+                Text(AIInline.render(b.text, cites: cites)).font(.system(size: 14)).lineSpacing(5)
             }
             .padding(.leading, CGFloat(level) * 18)
         case let .num(level, label):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(label).font(.system(size: 13.5, weight: .semibold).monospacedDigit()).foregroundStyle(Brand.orange)
                     .frame(minWidth: 18, alignment: .trailing)
-                Text(AIInline.render(b.text)).font(.system(size: 14)).lineSpacing(5)
+                Text(AIInline.render(b.text, cites: cites)).font(.system(size: 14)).lineSpacing(5)
             }
             .padding(.leading, CGFloat(level) * 18)
         case .quote:
-            Text(AIInline.render(b.text)).font(.system(size: 13.5)).foregroundStyle(.secondary).lineSpacing(5)
+            Text(AIInline.render(b.text, cites: cites)).font(.system(size: 13.5)).foregroundStyle(.secondary).lineSpacing(5)
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) { Capsule().fill(Brand.orange.opacity(0.5)).frame(width: 2.5) }
         case .code:
@@ -205,7 +219,7 @@ struct AIMarkdown: View {
                     ForEach(Array(b.rows.enumerated()), id: \.offset) { ri, row in
                         GridRow {
                             ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                Text(AIInline.render(cell)).font(.system(size: 13, weight: ri == 0 ? .semibold : .regular))
+                                Text(AIInline.render(cell, cites: cites)).font(.system(size: 13, weight: ri == 0 ? .semibold : .regular))
                             }
                         }
                         if ri == 0 { Divider().gridCellUnsizedAxes(.horizontal) }

@@ -182,11 +182,18 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         webView.evaluateJavaScript("window.__syReader && window.__syReader.clearSummary()", completionHandler: nil)
     }
 
-    /// 当前文章的正文文字（给 AI 用；只在点了 AI 之后读一次，不保存）
-    func articleText(limit: Int = 12000) async -> String {
-        let r = try? await webView.evaluateJavaScript("window.__syReader ? window.__syReader.text() : ''")
-        let s = ((r as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.count > limit ? String(s.prefix(limit)) : s
+    /// 当前文章按段落拆开的正文（给 AI 用；只在点了 AI 之后读一次，不保存）。
+    /// 页面里的每一段同时被打上序号，序号和这里数组的下标（从 1 起）一致，AI 回答里的 [n] 才能跳回去。
+    func articleParas() async -> [String] {
+        let r = try? await webView.evaluateJavaScript("window.__syReader ? window.__syReader.paras() : '[]'")
+        guard let s = r as? String, let d = s.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: d) as? [String] else { return [] }
+        return arr
+    }
+
+    /// 滚到第 n 段并高亮（点 AI 回答里的出处）
+    func locateParagraph(_ n: Int) {
+        webView.evaluateJavaScript("window.__syReader && window.__syReader.locate(\(n))", completionHandler: nil)
     }
 
     func currentSelection() async -> String {
@@ -665,6 +672,47 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
               if (t) { out.push(t); }
             }
             return out.join('\n');
+          };
+          // 按段落取正文：同时给每一段打上序号（data-sy-p，从 1 开始），AI 回答里的 [3] 就指向第 3 段
+          R.paras = function () {
+            var root = trRoot();
+            if (!root) { return '[]'; }
+            var olds = document.querySelectorAll('[data-sy-p]');
+            for (var k = 0; k < olds.length; k++) { olds[k].removeAttribute('data-sy-p'); }
+            var bs = trBlocks(root), out = [];
+            for (var i = 0; i < bs.length; i++) {
+              var t = (bs[i].innerText || '').replace(/\s+/g, ' ').trim();
+              if (!t) { continue; }
+              out.push(t);
+              bs[i].setAttribute('data-sy-p', String(out.length));
+            }
+            return JSON.stringify(out);
+          };
+          // 滚到第 n 段并让它亮一下（点 AI 回答里的出处用）
+          R.locate = function (n) {
+            if (!document.querySelector('[data-sy-p]')) { R.paras(); }
+            var e = document.querySelector('[data-sy-p="' + n + '"]');
+            if (!e) { return false; }
+            var r = e.getBoundingClientRect();
+            window.scrollTo({ top: Math.max(0, window.scrollY + r.top - window.innerHeight * 0.28), behavior: 'smooth' });
+            var c = T[R.theme] || T.paper, ac = c[2];
+            if (e.__syHl) { clearTimeout(e.__syHl); }
+            else { e.__syPrev = [e.style.getPropertyValue('box-shadow'), e.style.getPropertyValue('background-color'), e.style.getPropertyValue('border-radius'), e.style.getPropertyValue('transition')]; }
+            e.style.setProperty('transition', 'background-color .45s ease, box-shadow .45s ease', 'important');
+            e.style.setProperty('border-radius', '6px', 'important');
+            e.style.setProperty('background-color', ac + '2e', 'important');
+            e.style.setProperty('box-shadow', '0 0 0 6px ' + ac + '2e', 'important');
+            e.__syHl = setTimeout(function () {
+              var p = e.__syPrev || ['', '', '', ''];
+              e.style.setProperty('background-color', p[1] || 'transparent');
+              e.style.setProperty('box-shadow', p[0] || 'none');
+              setTimeout(function () {
+                e.style.removeProperty('background-color'); e.style.removeProperty('box-shadow');
+                e.style.removeProperty('border-radius'); e.style.removeProperty('transition');
+                e.__syHl = 0;
+              }, 600);
+            }, 2600);
+            return true;
           };
           R.set = function (o) {
             for (var k in o) { R[k] = o[k]; }

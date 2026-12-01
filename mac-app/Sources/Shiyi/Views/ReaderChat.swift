@@ -99,6 +99,11 @@ final class ReaderChat: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var status = ""
     @Published var error: String?
+    /// 这篇文章一共有多少段：回答里的出处标记 [n] 在 1...citeCount 范围内才可点（0 = 还没读过正文）
+    @Published private(set) var citeCount = 0
+    /// 长文章的「分段要点」只做一次：同一篇文章的追问直接复用
+    private var digestKey = ""
+    private var digestText = ""
     private var job: Task<Void, Never>?
     private var gen = 0
     private static let marker = "===追问==="
@@ -217,6 +222,9 @@ final class ReaderChat: ObservableObject {
         convoID = UUID().uuidString
         convoKey = nil
         convoTitle = ""
+        citeCount = 0
+        digestKey = ""
+        digestText = ""
     }
 
     /// 文章打开好了：带出这篇文章上次的对话（或历史列表里点的那一次）
@@ -245,7 +253,17 @@ final class ReaderChat: ObservableObject {
         reader?.aiBarTick += 1
     }
 
+    /// 带出旧对话后，读一下当前正文有多少段，旧回答里的 [n] 出处才能点
+    private func refreshCites() {
+        Task { [weak self] in
+            guard let self, let reader = self.reader else { return }
+            let n = await reader.articleParas().count
+            if self.citeCount == 0 { self.citeCount = n }
+        }
+    }
+
     private func adopt(_ r: ReaderChatRecord) {
+        refreshCites()
         turns = r.turns
         convoID = r.id
         convoKey = r.url
@@ -281,9 +299,10 @@ final class ReaderChat: ObservableObject {
 
     private func run(_ llm: LlmClient, id: UUID, isSummary: Bool, myGen: Int) async {
         guard let reader else { return }
-        let article = await reader.articleText()
+        let paras = await reader.articleParas()
         guard myGen == gen else { return }
-        guard !article.isEmpty else { fail(id, "读不到这页的正文", myGen); return }
+        guard !paras.isEmpty else { fail(id, "读不到这页的正文", myGen); return }
+        citeCount = paras.count
         guard let idx = turns.firstIndex(where: { $0.id == id }) else { return }
         // 带上之前的来回（最近 6 轮），第一条必须是用户说的
         var history: [(role: String, content: String)] = []
@@ -292,7 +311,36 @@ final class ReaderChat: ObservableObject {
             if !c.isEmpty { history.append((role: t.role == .user ? "user" : "assistant", content: c)) }
         }
         while history.first?.role == "assistant" { history.removeFirst() }
-        let system = Self.system(title: reader.pageTitle, article: article)
+
+        // 正文：不长就整篇给；太长就摘要用分段要点、提问用「要点 + 最相关的原文」，免得被截断
+        var article = Self.numbered(paras, 0 ..< paras.count)
+        var long = false
+        if article.count > Self.directLimit {
+            long = true
+            let key = "\(ReaderCache.key(reader.url) ?? "")#\(paras.count)#\(article.count)"
+            let question = idx > 0 ? (turns[idx - 1].quote + " " + turns[idx - 1].text) : ""
+            let hits: String? = isSummary ? nil : Self.retrieve(paras, query: question, budget: Self.directLimit - 3000)
+            if isSummary || hits == nil || digestKey == key {
+                // 要点：同一篇已经做过就复用
+                if digestKey != key {
+                    do {
+                        digestText = try await digest(llm, paras: paras, myGen: myGen)
+                        digestKey = key
+                    } catch {
+                        guard myGen == gen else { return }
+                        fail(id, error.localizedDescription, myGen)
+                        return
+                    }
+                    guard myGen == gen else { return }
+                }
+                article = digestText
+                if let hits { article += "\n\n以下是和问题最相关的原文段落（节选）：\n" + hits }
+            } else if let hits {
+                article = hits
+            }
+            status = isSummary ? "正在写摘要…" : "正在查阅这篇文章…"
+        }
+        let system = Self.system(title: reader.pageTitle, article: article, long: long, cite: !isSummary)
         var acc = ""
         do {
             for try await d in llm.streamChat(system: system, messages: history) {
@@ -340,17 +388,119 @@ final class ReaderChat: ObservableObject {
 
     // MARK: 提示词与解析
 
-    private static func system(title: String, article: String) -> String {
-        """
+    private static func system(title: String, article: String, long: Bool, cite: Bool) -> String {
+        let cites = cite
+            ? "正文每段前面有编号 [n]。回答里凡是依据正文某一段得出的内容，在那句话末尾用 [n] 标出出处（一处最多 2 个，如 [3] 或 [3][7]；只能用正文里出现过的编号，不要编造；文章之外的常识不要标）。"
+            : "回答里不要出现 [n] 这样的编号。"
+        let longNote = long ? "这篇文章很长，下面给你的是整理后的要点和原文节选，不一定覆盖全文；证据不足时直说，不要硬编。\n" : ""
+        return """
         你是阅读助手，正在陪用户读一篇文章。只依据下面的文章回答，不要编造文章里没有的内容；文章里没有答案就直说，需要时可以补充常识，但要说明那是文章之外的。用简体中文，简洁清楚，可以用「- 」列表和 **加粗**。
         这是连续对话：结合前面的对话理解追问，以及「这个 / 它 / 上面那个」之类的指代；用户选中了文字时，那就是他说的「这个」；实在指代不清再反问，并给出 2 到 3 个可能的对象。
-        回答写完后另起一行写 \(marker)，再给 2 到 3 个读者可能接着问的问题（每个不超过 20 字，一行一个，不加序号和符号）；没有合适的就不写。
+        \(cites)
+        \(longNote)回答写完后另起一行写 \(marker)，再给 2 到 3 个读者可能接着问的问题（每个不超过 20 字，一行一个，不加序号和符号）；没有合适的就不写。
 
         标题：\(title)
 
         正文：
         \(article)
         """
+    }
+
+    // MARK: 长文章：分段要点 + 检索
+
+    /// 整篇直接给模型的字数上限，超过就走分段 / 检索
+    private static let directLimit = 12000
+    private static let paraCap = 1800
+
+    /// 给第 range 段加上编号：`[3] 正文…`
+    private static func numbered(_ paras: [String], _ range: Range<Int>) -> String {
+        range.map { "[\($0 + 1)] " + (paras[$0].count > paraCap ? String(paras[$0].prefix(paraCap)) + "…" : paras[$0]) }
+            .joined(separator: "\n")
+    }
+
+    /// 按字数把段落切成连续的几块（每块至少一段）
+    private static func chunks(_ paras: [String], size: Int) -> [Range<Int>] {
+        var out: [Range<Int>] = []
+        var start = 0
+        var n = 0
+        for i in paras.indices {
+            let c = min(paras[i].count, paraCap) + 8
+            if n + c > size, i > start {
+                out.append(start ..< i)
+                start = i
+                n = 0
+            }
+            n += c
+        }
+        if start < paras.count { out.append(start ..< paras.count) }
+        return out
+    }
+
+    /// 长文章先分段读：每一段让模型提炼要点（带段落编号），最多同时跑 4 段；返回按顺序拼好的要点
+    private func digest(_ llm: LlmClient, paras: [String], myGen: Int) async throws -> String {
+        let total = paras.reduce(0) { $0 + min($1.count, Self.paraCap) }
+        let parts = Self.chunks(paras, size: max(7000, total / 24 + 1))
+        var results = [String](repeating: "", count: parts.count)
+        var done = 0
+        status = "文章比较长，分 \(parts.count) 段阅读…"
+        var next = 0
+        let texts = parts.map { Self.numbered(paras, $0) }
+        try await withThrowingTaskGroup(of: (Int, String).self) { group in
+            func launch() {
+                guard next < parts.count else { return }
+                let i = next
+                next += 1
+                let text = texts[i]
+                let sys = """
+                你在帮人通读一篇长文章。下面是文章的第 \(i + 1) / \(parts.count) 部分，每段前面有编号 [n]。\
+                提炼这一部分的要点：4 到 8 条，每条一行、以「- 」开头、不超过 60 字，保留关键的数字、人名、结论和转折；每条末尾用 [n] 标出依据的段落编号（1 到 2 个）。只输出要点，不要别的。
+                """
+                group.addTask { (i, try await llm.chatText(system: sys, user: text, timeout: 90)) }
+            }
+            for _ in 0 ..< min(4, parts.count) { launch() }
+            while let (i, t) = try await group.next() {
+                results[i] = t
+                done += 1
+                if myGen == gen { status = "正在分段阅读 \(done) / \(parts.count)…" }
+                launch()
+            }
+        }
+        return "文章很长，下面是按顺序整理的各部分要点（方括号里是依据的段落编号）：\n\n"
+            + results.enumerated().map { "【第 \($0.offset + 1) 部分】\n" + $0.element }.joined(separator: "\n\n")
+    }
+
+    /// 按问题挑最相关的原文：文章切成小块，用问题里的字词（相邻两字）去匹配打分，取分高的几块，
+    /// 开头和结尾一定带上，按原文顺序拼好。问题里没有可匹配的内容就返回 nil（调用方改用分段要点）。
+    private static func retrieve(_ paras: [String], query: String, budget: Int) -> String? {
+        let letters = query.lowercased().filter { $0.isLetter || $0.isNumber }
+        let chars = Array(letters)
+        guard chars.count >= 2 else { return nil }
+        var grams = Set<String>()
+        for i in 0 ..< chars.count - 1 { grams.insert(String(chars[i ... i + 1])) }
+        let parts = chunks(paras, size: 1200)
+        guard parts.count > 2 else { return nil }
+        var score = [Int](repeating: 0, count: parts.count)
+        for (k, r) in parts.enumerated() {
+            let text = paras[r].joined(separator: " ").lowercased()
+            score[k] = grams.reduce(0) { $0 + (text.contains($1) ? 1 : 0) }
+        }
+        guard (score.max() ?? 0) >= 2 else { return nil }
+        var chosen: Set<Int> = [0, parts.count - 1]
+        var used = parts[0].reduce(0) { $0 + min(paras[$1].count, paraCap) } + parts[parts.count - 1].reduce(0) { $0 + min(paras[$1].count, paraCap) }
+        for k in score.indices.sorted(by: { score[$0] > score[$1] }) where score[k] > 0 && !chosen.contains(k) {
+            let c = parts[k].reduce(0) { $0 + min(paras[$1].count, paraCap) }
+            if used + c > budget { continue }
+            chosen.insert(k)
+            used += c
+        }
+        var out: [String] = []
+        var prevEnd = 0
+        for k in chosen.sorted() {
+            if parts[k].lowerBound > prevEnd && !out.isEmpty { out.append("……（中间省略）……") }
+            out.append(numbered(paras, parts[k]))
+            prevEnd = parts[k].upperBound
+        }
+        return out.joined(separator: "\n")
     }
 
     /// 把「回答 + ===追问=== + 几个问题」拆开；流式时先把可能是标记开头的尾巴藏起来，免得闪一下

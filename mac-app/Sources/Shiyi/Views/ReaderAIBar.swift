@@ -137,6 +137,15 @@ struct ReaderAIBar: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .frame(maxWidth: .infinity)
+        // 回答里的出处标记 [n]：点一下回到原文第 n 段并高亮
+        .environment(\.openURL, OpenURLAction { url in
+            let pre = "shiyi-cite://"
+            if url.absoluteString.hasPrefix(pre), let n = Int(url.absoluteString.dropFirst(pre.count)) {
+                reader.locateParagraph(n)
+                return .handled
+            }
+            return .systemAction
+        })
         .background { glass(RoundedRectangle(cornerRadius: 18, style: .continuous)) }
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
@@ -168,7 +177,7 @@ struct ReaderAIBar: View {
                         Text(chat.status).font(.callout).foregroundStyle(.secondary)
                     }
                 } else {
-                    AIMarkdown(text: t.text)
+                    AIMarkdown(text: t.text, cites: chat.citeCount).tint(Brand.orange)
                 }
                 if !(chat.busy && isLast), !t.text.isEmpty {
                     HStack(spacing: 14) {
@@ -332,14 +341,20 @@ struct ReaderAIBar: View {
         }
     }
 
-    private func copy(_ text: String) {
+    /// 复制 / 摘录时去掉 [3] 这样的出处标记（离开了这篇文章它们就没意义了）
+    private func noCites(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\s?\[\d{1,3}\](?!\()"#, with: "", options: .regularExpression)
+    }
+
+    private func copy(_ raw: String) {
+        let text = noCites(raw)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         AppModel.current?.showNotice("已复制")
     }
 
     private func clip(_ text: String) {
-        var t = text
+        var t = noCites(text)
         if let u = reader.url { t += "\n\n[\(reader.pageTitle.isEmpty ? (u.host ?? "原文") : reader.pageTitle)](\(u.absoluteString))" }
         StickyController.shared.create(text: t)
     }
