@@ -197,12 +197,15 @@ struct HourGridView: View {
                 let selected = d == model.calendarDay
                 let info = DayInfo.of(d, holiday: model.holidays[d])
                 VStack(spacing: 2) {
-                    Text(weekdayName(d)).font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text("\(Int(d.suffix(2)) ?? 0)")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(isToday ? Color.white : Color.primary)
-                        .frame(minWidth: 30, minHeight: 30)
-                        .background(isToday ? Color.red : (selected ? Brand.orange.opacity(0.18) : .clear), in: Circle())
+                    // 日期圆圈 + 星期在同一行，农历 / 节日在下面
+                    HStack(spacing: 6) {
+                        Text("\(Int(d.suffix(2)) ?? 0)")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(isToday ? Color.white : Color.primary)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .background(isToday ? Color.red : (selected ? Brand.orange.opacity(0.18) : .clear), in: Circle())
+                        Text(weekdayName(d)).font(.system(size: 14)).foregroundStyle(.secondary)
+                    }
                     Text(info.label).font(.system(size: 10))
                         .foregroundStyle(info.highlight ? Brand.orangeDeep : Color.secondary)
                         .lineLimit(1)

@@ -102,8 +102,11 @@ struct DayRiverList: View {
     var ongoing: [CalBar] = []
 
     var body: some View {
-        let list = RiverRows.make(day, today: Day.today(), sjz: sjz, ongoing: ongoing)
+        let list = RiverRows.make(day, today: Day.today(), sjz: sjz.filter { $0.kind != .summary }, ongoing: ongoing)
+        let summaries = sjz.filter { $0.kind == .summary }
         LazyVStack(alignment: .leading, spacing: 0) {
+            // 日报 / 小结这类总结性的内容：不进时间线，用自己的图标固定放在最上面
+            ForEach(summaries) { SummaryLine(item: $0) }
             ForEach(Array(list.enumerated()), id: \.element.id) { i, row in
                 switch row {
                 case let .daily(e, noteId, idx):
@@ -316,6 +319,39 @@ private struct SjzLine: View {
                 .lineLimit(2)
             Text(item.subtitle).font(.caption).foregroundStyle(item.overdue ? Color.red : Color.secondary).lineLimit(1).truncationMode(.tail)
         }
+        .calHover(.sjz(item))
+        .contextMenu { SjzCalMenu(item: item) }
+    }
+}
+
+/// 总结性的结审内容（日报 / 小结）：置顶，左边是和月格里一样的总结图标，没有时间也没有竖线节点
+private struct SummaryLine: View {
+    @EnvironmentObject var model: AppModel
+    let item: SjzCalItem
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: item.icon)
+                .font(.system(size: 13))
+                .foregroundStyle(item.color)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).truncationMode(.tail)
+                Text(item.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 5).padding(.horizontal, 6)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(item.color.opacity(hovering ? 0.14 : 0.08)))
+        .padding(.bottom, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { model.openCalItem(item) }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { model.openCalItemInSjz(item) })
+        .onHover { hovering = $0 }
         .calHover(.sjz(item))
         .contextMenu { SjzCalMenu(item: item) }
     }

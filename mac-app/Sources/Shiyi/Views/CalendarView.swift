@@ -740,7 +740,6 @@ private struct CalendarDayPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         if !mixParts.isEmpty {
-            Divider()
             DayMixStrip(parts: mixParts)
         }
         }

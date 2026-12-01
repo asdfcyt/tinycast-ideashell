@@ -171,17 +171,25 @@ struct TaskRow: View {
             .help(task.done ? "已完成" : "完成")
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(task.cleanTitle)
-                    .strikethrough(task.done)
-                    .foregroundStyle(task.done ? .secondary : .primary)
-                    .lineLimit(2)
-                HStack(spacing: 6) {
-                    if overdue, let d = task.date {
-                        Text("逾期 \(max(1, Day.diff(d, Day.today()))) 天").font(.caption).foregroundStyle(.red)
-                    } else if showDate, let d = task.date {
-                        Text(Day.label(d)).font(.caption).foregroundStyle(.secondary)
+                // 标题和日期 / 时间放在同一行（标题太长时才折行）
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(task.cleanTitle)
+                        .strikethrough(task.done)
+                        .foregroundStyle(task.done ? .secondary : .primary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) {
+                        if overdue, let d = task.date {
+                            Text("逾期 \(max(1, Day.diff(d, Day.today()))) 天").foregroundStyle(.red)
+                        } else if showDate, let d = task.date {
+                            Text(Day.label(d)).foregroundStyle(.secondary)
+                        }
+                        if let t = task.time { Text(t).foregroundStyle(.secondary).monospacedDigit() }
                     }
-                    if let t = task.time { Text(t).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                    .font(.system(size: 12))
+                    .fixedSize()
+                }
+                HStack(spacing: 6) {
                     if task.repeatFlag != nil { Image(systemName: "repeat").font(.caption2).foregroundStyle(.secondary) }
                     if taskNote != nil { Image(systemName: "doc.text").font(.caption2).foregroundStyle(.secondary).help("有任务笔记") }
                     if showProject, let p = model.overview?.projectName(task.projectId) {

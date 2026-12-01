@@ -244,13 +244,14 @@ struct SjzProjectDetailView: View {
                     Text("这个项目没有未完成的任务").font(.callout).foregroundStyle(.tertiary).padding(.vertical, 4)
                 }
                 ForEach(tasks.prefix(15)) { t in
-                    HStack(spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
                         TaskRow(task: t, overdue: (t.date ?? "9999") < Day.today(), showDate: true, showProject: false)
                         Button {
                             model.focus.attach(t)
                             model.selectedProject = nil
                         } label: { Image(systemName: "play.circle.fill").font(.system(size: 18)).foregroundStyle(Brand.orange) }
                             .buttonStyle(.plain)
+                            .padding(.top, 3)
                             .help("专注这个任务（时长和记录写回结审）")
                     }
                 }
