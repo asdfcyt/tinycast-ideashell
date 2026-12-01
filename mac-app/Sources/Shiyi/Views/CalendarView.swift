@@ -9,6 +9,15 @@ struct CalendarView: View {
     @State private var keyMonitor: Any?
     @State private var hostWindow = WindowRef()
     @State private var trayQuery = ""
+    /// 收集箱 / 逾期的筛选：来源（0 全部 / 1 仅结审 / 2 仅非结审）、标签、所属清单 / 项目、排序（0 默认 / 1 最新创建 / 2 优先级 / 3 名称）
+    /// 月视图拖动框选多天：起止日；起点落在可拖拽的内容（待办 / 横条）上时 blocked，不当作框选
+    @State private var selStart: String?
+    @State private var selEnd: String?
+    @State private var selBlocked = false
+    @State private var trayScope = 0
+    @State private var trayTag = ""
+    @State private var trayProject = ""
+    @State private var traySort = 0
 
     private let weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -190,8 +199,56 @@ struct CalendarView: View {
                         .frame(height: rowH)
                     }
                 }
+                .coordinateSpace(name: "monthGrid")
+                .simultaneousGesture(rangeSelect(rowH: rowH, colW: colW, maxLanes: maxLanes, bars: bars, byDay: byDay, sjzByDay: sjzByDay, mixes: mixes))
             }
         }
+    }
+
+    // MARK: 拖动框选多天 → 新建跨天待办
+
+    private func rangeContains(_ day: String) -> Bool {
+        guard let a = selStart, let b = selEnd else { return false }
+        return day >= min(a, b) && day <= max(a, b)
+    }
+
+    private func rangeSelect(rowH: CGFloat, colW: CGFloat, maxLanes: Int, bars: [CalBar], byDay: [String: [DidaTask]],
+                             sjzByDay: [String: [SjzCalItem]], mixes: [String: DayMix]) -> some Gesture {
+        func cell(_ p: CGPoint) -> (row: Int, col: Int) {
+            (min(max(Int(p.y / max(rowH, 1)), 0), 5), min(max(Int(p.x / max(colW, 1)), 0), 6))
+        }
+        return DragGesture(minimumDistance: 6, coordinateSpace: .named("monthGrid"))
+            .onChanged { v in
+                if selStart == nil, !selBlocked {
+                    let (r, c) = cell(v.startLocation)
+                    let rowDays = (0 ..< 7).map { grid[r * 7 + $0] }
+                    let layout = CalSpanLayout.make(days: rowDays, bars: bars, maxLanes: maxLanes)
+                    let day = grid[r * 7 + c]
+                    // 起点在待办 / 横条上：留给它们自己的拖拽（改期），不当作框选
+                    let lanes = layout.lanes(at: c)
+                    let localY = v.startLocation.y - CGFloat(r) * rowH
+                    let tasks = (byDay[day] ?? []).filter { !layout.spannedIds.contains($0.id) }.count
+                    let groups = SjzGroup.groups((sjzByDay[day] ?? []).filter { !layout.spannedIds.contains($0.id) }).count
+                    let n = (model.holidays[day] != nil ? 1 : 0) + tasks + (model.calPlainNotes(on: day).isEmpty ? 0 : 1) + groups
+                    let cap = max(Int((rowH - 30 - ((mixes[day]?.isEmpty ?? true) ? 0 : 6) - CGFloat(lanes) * 18) / 18), 0)
+                    let top = 24 + CGFloat(lanes) * 18
+                    let blocked = (localY >= 22 && localY < top) || (localY >= top && localY < top + CGFloat(min(n, cap + 1)) * 18)
+                    if blocked { selBlocked = true; return }
+                    selStart = day
+                }
+                guard !selBlocked else { return }
+                let (r, c) = cell(v.location)
+                selEnd = grid[r * 7 + c]
+            }
+            .onEnded { _ in
+                defer { selStart = nil; selEnd = nil; selBlocked = false }
+                guard !selBlocked, let a = selStart, let b = selEnd, a != b else { return }
+                let lo = min(a, b), hi = max(a, b)
+                if hi < Day.today() { model.showNotice("不能把待办安排到过去"); return }
+                let start = max(lo, Day.today())
+                model.selectCalendarDay(start)
+                model.startCalendarDraft(date: start, minutes: nil, endDate: hi)
+            }
     }
 
     private func monthCell(row: Int, col: Int, rowH: CGFloat, byDay: [String: [DidaTask]], sjzByDay: [String: [SjzCalItem]],
@@ -205,11 +262,12 @@ struct CalendarView: View {
             height: rowH,
             tasks: (byDay[day] ?? []).filter { !layout.spannedIds.contains($0.id) },
             sjz: (sjzByDay[day] ?? []).filter { !layout.spannedIds.contains($0.id) },
-            noteCount: model.calendarNotes[day]?.count ?? 0,
+            noteCount: model.calPlainNotes(on: day).count,
             holiday: model.holidays[day],
             holidayPrev: col > 0 ? model.holidays[grid[row * 7 + col - 1]] : nil,
             holidayNext: col < 6 ? model.holidays[grid[row * 7 + col + 1]] : nil,
             dropping: dropTarget == day,
+            inRange: rangeContains(day),
             mix: mixes[day] ?? DayMix(),
             spanLanes: layout.lanes(at: col)
         )
@@ -235,21 +293,40 @@ struct CalendarView: View {
         }
     }
 
+    /// 「回到现在」按钮的名字：随视图变（日 → 今天，周 → 本周，月 → 本月，年 → 今年）
+    private var todayLabel: String {
+        switch model.calendarMode {
+        case .day: return "今天"
+        case .week: return "本周"
+        case .month: return "本月"
+        case .year: return "今年"
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
-                Text(monthTitle).font(.system(size: 26, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
-                if model.calendarLoading { ProgressView().controlSize(.small) }
-                Spacer(minLength: 8)
+            HeaderRow(spacing: 10) {
+                HStack(spacing: 10) {
+                    Text(monthTitle).font(.system(size: 26, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
+                    if model.calendarLoading { ProgressView().controlSize(.small) }
+                }
+                // 周 / 月视图：小结条在标题右边（点一下跳到洞察，范围 7 / 30 天）。标题保持原样；放不下时小结条先压缩，再整条收起
+                if model.calendarMode == .week {
+                    CalRangeSummaryBar(days: AppModel.weekDays(of: model.calendarDay), label: "本周", scope: 7)
+                } else if model.calendarMode == .month {
+                    CalRangeSummaryBar(days: grid.filter { inMonth($0) }, label: "本月", scope: 30)
+                }
                 HStack(spacing: 2) {
                     Button { model.stepCalendar(-1) } label: { Image(systemName: "chevron.left").frame(width: 24, height: 24) }
-                    Button("今天") { model.calendarToday() }
+                    Button(todayLabel) { model.calendarToday() }
+                        .lineLimit(1).fixedSize()
                         .padding(.horizontal, 6)
                     Button { model.stepCalendar(1) } label: { Image(systemName: "chevron.right").frame(width: 24, height: 24) }
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 6).padding(.vertical, 3)
                 .glassCapsule()
+                .fixedSize()
             }
             // 日视图：标题下面一行，左边星期、右边农历（干支年 + 月日）
             if model.calendarMode == .day {
@@ -286,7 +363,7 @@ struct CalendarView: View {
         let tab: TrayTab = (model.trayTab == .overdue && !overdue.isEmpty) || undated.isEmpty ? .overdue : .inbox
         let source = tab == .inbox ? undated : overdue
         let q = trayQuery.trimmed.lowercased()
-        let list = q.isEmpty ? source : source.filter { $0.title.lowercased().contains(q) || $0.tags.contains { $0.lowercased().contains(q) } }
+        let list = trayFiltered(source, query: q)
         let open = model.trayExpanded
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
@@ -294,6 +371,7 @@ struct CalendarView: View {
                 if !overdue.isEmpty { trayTab("逾期", overdue.count, on: tab == .overdue, tint: .red) { model.trayTab = .overdue } }
                 Spacer(minLength: 8)
                 if open {
+                    trayFilterMenu(source)
                     HStack(spacing: 5) {
                         Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.tertiary)
                         TextField("筛选", text: $trayQuery).textFieldStyle(.plain).font(.callout)
@@ -357,6 +435,69 @@ struct CalendarView: View {
             }
         }
         .background(.bar)
+    }
+
+    private var trayFilterCount: Int { (trayScope != 0 ? 1 : 0) + (trayTag.isEmpty ? 0 : 1) + (trayProject.isEmpty ? 0 : 1) }
+
+    private func trayFiltered(_ source: [DidaTask], query q: String) -> [DidaTask] {
+        var list = source
+        if !q.isEmpty { list = list.filter { $0.title.lowercased().contains(q) || $0.tags.contains { $0.lowercased().contains(q) } } }
+        if trayScope == 1 { list = list.filter { SjzTasks.owns($0.id) } }
+        if trayScope == 2 { list = list.filter { !SjzTasks.owns($0.id) } }
+        if !trayTag.isEmpty { list = list.filter { $0.tags.contains(trayTag) } }
+        if !trayProject.isEmpty { list = list.filter { $0.projectId == trayProject } }
+        switch traySort {
+        case 1: list.sort { ($0.createdAt ?? 0) > ($1.createdAt ?? 0) }
+        case 2: list.sort { $0.priority > $1.priority }
+        case 3: list.sort { $0.cleanTitle.localizedCompare($1.cleanTitle) == .orderedAscending }
+        default: break
+        }
+        return list
+    }
+
+    /// 筛选菜单：来源（结审 / 非结审）、标签、所属清单 / 项目、排序
+    private func trayFilterMenu(_ source: [DidaTask]) -> some View {
+        let tags = Array(Set(source.flatMap(\.tags).filter { $0 != "结审" })).sorted()
+        let projects = Array(Set(source.map(\.projectId))).sorted { (model.overview?.projectName($0) ?? $0) < (model.overview?.projectName($1) ?? $1) }
+        return Menu {
+            Picker("来源", selection: $trayScope) {
+                Text("全部").tag(0)
+                Text("仅结审").tag(1)
+                Text("仅非结审").tag(2)
+            }
+            .pickerStyle(.inline)
+            if !tags.isEmpty {
+                Picker("标签", selection: $trayTag) {
+                    Text("全部标签").tag("")
+                    ForEach(tags, id: \.self) { Text("#" + $0).tag($0) }
+                }
+            }
+            if projects.count > 1 {
+                Picker("清单 / 项目", selection: $trayProject) {
+                    Text("全部清单").tag("")
+                    ForEach(projects, id: \.self) { Text(model.overview?.projectName($0) ?? $0).tag($0) }
+                }
+            }
+            Picker("排序", selection: $traySort) {
+                Text("默认").tag(0)
+                Text("最新创建").tag(1)
+                Text("优先级").tag(2)
+                Text("名称").tag(3)
+            }
+            if trayFilterCount > 0 || traySort != 0 {
+                Divider()
+                Button("清除筛选") { trayScope = 0; trayTag = ""; trayProject = ""; traySort = 0 }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: trayFilterCount > 0 || traySort != 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                if trayFilterCount > 0 { Text("\(trayFilterCount)").font(.system(size: 11, weight: .bold)) }
+            }
+            .foregroundStyle(trayFilterCount > 0 || traySort != 0 ? Brand.orange : Color.secondary)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .fixedSize()
+        .help("按来源 / 标签 / 清单筛选，或换排序")
     }
 
     private func trayTab(_ title: String, _ count: Int, on: Bool, tint: Color, action: @escaping () -> Void) -> some View {
@@ -424,6 +565,8 @@ private struct DayCell: View, Equatable {
     let holidayPrev: HolidayEntry?
     let holidayNext: HolidayEntry?
     let dropping: Bool
+    /// 正在拖动框选的范围里（月视图拖动多天新建跨天待办）
+    let inRange: Bool
     /// 这一天的渲染图（底色 + 底边构成条）
     let mix: DayMix
     /// 这一格上方为跨天横条留出的行数（只算盖住这一格的条；日期行下面，每条 18pt）
@@ -432,7 +575,7 @@ private struct DayCell: View, Equatable {
     /// 只有格子自己的数据变了才重新生成内容：拖窗口 / 展开侧边栏时只是格子尺寸变，不用把 42 个格子的内容全部重算
     static func == (a: DayCell, b: DayCell) -> Bool {
         a.day == b.day && a.inMonth == b.inMonth && a.selected == b.selected && a.weekend == b.weekend
-            && a.height == b.height && a.noteCount == b.noteCount && a.dropping == b.dropping
+            && a.height == b.height && a.noteCount == b.noteCount && a.dropping == b.dropping && a.inRange == b.inRange
             && a.holiday == b.holiday && a.holidayPrev == b.holidayPrev && a.holidayNext == b.holidayNext
             && a.tasks == b.tasks && a.sjz == b.sjz && a.spanLanes == b.spanLanes && a.mix == b.mix
     }
@@ -448,7 +591,7 @@ private struct DayCell: View, Equatable {
     /// 除了日期行和横条，每格还能放几条（节假日条、任务色块、结审事项、笔记数各占一行）
     private var capacity: Int { max(Int((height - 30 - (mix.isEmpty ? 0 : 6) - CGFloat(spanLanes) * 18) / 18), 0) }
 
-    private var fade: Double { inMonth ? 1 : 0.45 }
+    private var fade: Double { inMonth ? 1 : 0.62 }
 
     private struct Item: Identifiable {
         enum Kind { case holiday, task(DidaTask), sjz(SjzGroup), notes(Int) }
@@ -473,7 +616,7 @@ private struct DayCell: View, Equatable {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(cellFill)
-        .background { if !mix.isEmpty { DayMixBackground(mix: mix, fade: inMonth ? 1 : 0.5) } }
+        .background { if !mix.isEmpty { DayMixBackground(mix: mix, fade: inMonth ? 1 : 0.4) } }
         .overlay(alignment: .bottom) {
             if !mix.isEmpty { DayMixBar(mix: mix).padding(.horizontal, 6).padding(.bottom, 3).opacity(inMonth ? 1 : 0.5) }
         }
@@ -518,23 +661,30 @@ private struct DayCell: View, Equatable {
 
     @ViewBuilder private var listContent: some View {
         let all = items
-        let shown = all.count <= capacity ? all : Array(all.prefix(max(capacity - 1, 0)))
+        // 放不下时：最后一行里「内容 + N」并排（不再单独占一行，免得空间只够一行时一条内容都看不到）
+        let shown = all.count <= capacity ? all : Array(all.prefix(max(capacity, 0)))
         let hidden = all.count - shown.count
         if spanLanes > 0 { Color.clear.frame(height: CGFloat(spanLanes) * 18 - 2) }
         ForEach(shown) { item in
-            switch item.kind {
-            case .holiday: holidayBar
-            case let .task(t): chip(t)
-            case let .sjz(g): SjzCountChip(group: g, fade: fade)
-            case let .notes(n): notesChip(n)
+            let isLast = item.id == shown.last?.id
+            HStack(spacing: 2) {
+                switch item.kind {
+                case .holiday: holidayBar
+                case let .task(t): chip(t)
+                case let .sjz(g): SjzCountChip(group: g, fade: fade)
+                case let .notes(n): notesChip(n)
+                }
+                if isLast, hidden > 0 { moreLabel(hidden).padding(.trailing, 8) }
             }
         }
-        if hidden > 0 {
-            Text("+\(hidden)")
-                .font(.system(size: 10, weight: .heavy))
-                .foregroundStyle(Brand.orangeDeep.opacity(fade))
-                .padding(.horizontal, 8)
-        }
+        if shown.isEmpty, hidden > 0 { moreLabel(hidden).padding(.horizontal, 6) }
+    }
+
+    private func moreLabel(_ n: Int) -> some View {
+        Text("+\(n)")
+            .font(.system(size: 10, weight: .heavy))
+            .foregroundStyle(Color.primary.opacity(0.6 * fade))
+            .fixedSize()
     }
 
     private var labelText: some View {
@@ -563,8 +713,9 @@ private struct DayCell: View, Equatable {
     /// 底色：拖动落点 > 选中 > 周末（有渲染图时周末不再另外铺灰）
     private var cellFill: Color {
         if dropping { return Brand.orange.opacity(0.28) }
+        if inRange { return Brand.orange.opacity(0.22) }
         if selected { return Brand.orange.opacity(0.10) }
-        if weekend && mix.isEmpty { return Color.primary.opacity(inMonth ? 0.045 : 0.025) }
+        if weekend { return Color.primary.opacity(inMonth ? 0.045 : 0.025) }
         return Color.clear
     }
 
@@ -619,7 +770,7 @@ private struct DayCell: View, Equatable {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 16)
+        .frame(height: 14)
         .padding(.horizontal, 4)
         .opacity(fade)
     }
@@ -682,7 +833,7 @@ private struct CalendarDayPanel: View {
         let daily = model.calendarDailyCache[day]?.day
         let entries = daily?.entries ?? []
         let dailyId = entries.isEmpty ? nil : daily?.noteId
-        let notes = (model.calendarNotes[day] ?? [])
+        let notes = model.calPlainNotes(on: day)
             .filter { $0.id != dailyId }
             .sorted { ($0.createdAt ?? "") > ($1.createdAt ?? "") }
         return DayBucket(date: day, notes: notes, todos: model.calendarTasks(on: day), daily: entries, dailyNoteId: dailyId)
@@ -798,7 +949,15 @@ private struct CalendarDraftPanel: View {
     }
 
     private var dateBinding: Binding<Date> {
-        Binding(get: { Day.parse(draft.date) ?? Date() }, set: { model.calendarDraft?.date = Day.string($0) })
+        Binding(get: { Day.parse(draft.date) ?? Date() }, set: { v in
+            let d = Day.string(v)
+            model.calendarDraft?.date = d
+            if let e = model.calendarDraft?.endDate, e <= d { model.calendarDraft?.endDate = Day.add(d, days: 1) }
+        })
+    }
+
+    private var endDateBinding: Binding<Date> {
+        Binding(get: { Day.parse(draft.endDate ?? draft.date) ?? Date() }, set: { model.calendarDraft?.endDate = Day.string($0) })
     }
 
     private var timeBinding: Binding<Date> {
@@ -839,6 +998,20 @@ private struct CalendarDraftPanel: View {
                         Image(systemName: "calendar").foregroundStyle(.secondary).frame(width: 20)
                         DatePicker("", selection: dateBinding, in: (Day.parse(Day.today()) ?? Date())..., displayedComponents: .date)
                             .labelsHidden()
+                        if draft.endDate != nil {
+                            Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                            DatePicker("", selection: endDateBinding, in: (Day.parse(draft.date) ?? Date())..., displayedComponents: .date)
+                                .labelsHidden()
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    HStack {
+                        Image(systemName: "arrow.left.and.right").foregroundStyle(.secondary).frame(width: 20)
+                        Toggle("跨天", isOn: Binding(
+                            get: { draft.endDate != nil },
+                            set: { model.calendarDraft?.endDate = $0 ? Day.add(draft.date, days: 1) : nil }
+                        ))
+                        .toggleStyle(.switch).controlSize(.small)
                         Spacer(minLength: 0)
                     }
                     HStack {
@@ -877,7 +1050,7 @@ private struct CalendarDraftPanel: View {
                     .buttonStyle(.borderedProminent).tint(Brand.orange)
                     .disabled(saving || draft.title.trimmed.isEmpty)
                 }
-                Text("在时间轴上双击空白处新建；标题填好后回车即可添加").font(.caption).foregroundStyle(.tertiary)
+                Text("在时间轴上双击空白处新建，或在月视图里拖动框选多天；标题填好后回车即可添加").font(.caption).foregroundStyle(.tertiary)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -891,6 +1064,40 @@ private struct CalendarDraftPanel: View {
         Task {
             _ = await model.commitCalendarDraft()
             saving = false
+        }
+    }
+}
+
+
+/// 标题行：[标题] [小结条（可选）] ……… [翻页按钮]。标题和翻页按钮保持原大小；小结条用剩下的空间（最小能缩到只剩「本周小结」），再放不下就整条收起
+private struct HeaderRow: Layout {
+    var spacing: CGFloat = 10
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let h = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: proposal.width ?? 600, height: h)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let title = subviews.first, let nav = subviews.last else { return }
+        let nSize = nav.sizeThatFits(.unspecified)
+        let tIdeal = title.sizeThatFits(.unspecified)
+        let room = bounds.width - nSize.width - spacing
+        // 标题放不下整行时才缩（字号）
+        let tW = min(tIdeal.width, max(room, 0))
+        title.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: tW, height: tIdeal.height))
+        nav.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: ProposedViewSize(nSize))
+        if subviews.count == 3 {
+            let bar = subviews[1]
+            let avail = room - tW - spacing
+            let minW = bar.sizeThatFits(.zero).width
+            if avail >= minW {
+                let w = min(bar.sizeThatFits(.unspecified).width, avail)
+                bar.place(at: CGPoint(x: bounds.minX + tW + spacing, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: w, height: nil))
+            } else {
+                bar.place(at: CGPoint(x: bounds.maxX + 3000, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: minW, height: nil))
+            }
         }
     }
 }

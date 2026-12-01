@@ -14,7 +14,7 @@ struct DidaApi {
     /// 新建任务。没有日期 = 无日期任务（进滴答收集箱）；有具体时间：准点提醒；只有日期：当天 9:00 提醒。
     /// priority：0 无 / 1 低 / 3 中 / 5 高
     @discardableResult
-    func createTask(title: String, date: String?, time: String?, priority: Int, content: String = "", tags: [String] = []) async throws -> DidaTask? {
+    func createTask(title: String, date: String?, time: String?, priority: Int, content: String = "", tags: [String] = [], endDate: String? = nil) async throws -> DidaTask? {
         var task: JSON = ["title": title]
         if priority > 0 { task["priority"] = priority }
         if !content.isEmpty { task["content"] = content }
@@ -22,7 +22,8 @@ struct DidaApi {
         if let date {
             let due = Day.dueString(date, time: time)
             task["startDate"] = due
-            task["dueDate"] = due
+            // 跨天（开始日 → 结束日）：结束日放在 dueDate，日历里画成一条横条
+            task["dueDate"] = (endDate != nil && endDate! > date) ? Day.dueString(endDate!, time: time) : due
             task["isAllDay"] = (time == nil)
             task["timeZone"] = tz
             task["reminders"] = [time != nil ? "TRIGGER:PT0S" : "TRIGGER:P0DT9H0M0S"]

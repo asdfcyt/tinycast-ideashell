@@ -171,31 +171,31 @@ struct TaskRow: View {
             .help(task.done ? "已完成" : "完成")
 
             VStack(alignment: .leading, spacing: 3) {
-                // 标题和日期 / 时间放在同一行（标题太长时才折行）
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                // 标题、日期 / 时间、清单、标签尽量都放在同一行（放不下时标题先省略）
+                HStack(alignment: .center, spacing: 8) {
                     Text(task.cleanTitle)
                         .strikethrough(task.done)
                         .foregroundStyle(task.done ? .secondary : .primary)
-                        .lineLimit(2)
+                        .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         if overdue, let d = task.date {
                             Text("逾期 \(max(1, Day.diff(d, Day.today()))) 天").foregroundStyle(.red)
                         } else if showDate, let d = task.date {
                             Text(Day.label(d)).foregroundStyle(.secondary)
                         }
                         if let t = task.time { Text(t).foregroundStyle(.secondary).monospacedDigit() }
+                        if task.repeatFlag != nil { Image(systemName: "repeat").font(.caption2).foregroundStyle(.secondary) }
+                        if taskNote != nil { Image(systemName: "doc.text").font(.caption2).foregroundStyle(.secondary).help("有任务笔记") }
+                        if showProject, let p = model.overview?.projectName(task.projectId) {
+                            Text(p).font(.caption).foregroundStyle(.tertiary)
+                        }
+                        ForEach(task.tags.filter { $0 != "结审" }.prefix(2), id: \.self) { TagChip(text: "#" + $0, tint: .secondary) }
                     }
                     .font(.system(size: 12))
+                    .lineLimit(1)
                     .fixedSize()
-                }
-                HStack(spacing: 6) {
-                    if task.repeatFlag != nil { Image(systemName: "repeat").font(.caption2).foregroundStyle(.secondary) }
-                    if taskNote != nil { Image(systemName: "doc.text").font(.caption2).foregroundStyle(.secondary).help("有任务笔记") }
-                    if showProject, let p = model.overview?.projectName(task.projectId) {
-                        Text(p).font(.caption).foregroundStyle(.tertiary)
-                    }
-                    ForEach(task.tags.filter { $0 != "结审" }.prefix(3), id: \.self) { TagChip(text: "#" + $0, tint: .secondary) }
+                    .layoutPriority(1)
                 }
                 if let note = shownNote {
                     Text(note).font(.caption).foregroundStyle(.tertiary).lineLimit(1)

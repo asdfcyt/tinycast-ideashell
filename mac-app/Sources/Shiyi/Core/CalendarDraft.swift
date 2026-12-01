@@ -5,16 +5,19 @@ struct CalendarDraft: Equatable {
     var date: String
     /// HH:mm；nil = 全天
     var time: String?
+    /// 跨天待办的结束日（月视图里拖动框选多天）；nil = 只有一天
+    var endDate: String?
     var title = ""
     var priority = 0
 }
 
 extension AppModel {
     /// 在某天某个时刻（分钟数，已按 15 分钟取整）开一个草稿；minutes 为 nil = 全天待办
-    func startCalendarDraft(date: String, minutes: Int?) {
+    func startCalendarDraft(date: String, minutes: Int?, endDate: String? = nil) {
         if date < Day.today() { showNotice("不能把待办安排到过去"); return }
         calPane.clear()
-        calendarDraft = CalendarDraft(date: date, time: minutes.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) })
+        calendarDraft = CalendarDraft(date: date, time: minutes.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) },
+                                      endDate: endDate.flatMap { $0 > date ? $0 : nil })
     }
 
     func cancelCalendarDraft() { calendarDraft = nil }
@@ -29,13 +32,13 @@ extension AppModel {
         do {
             var created: DidaTask?
             if hasDida {
-                created = try await dida.createTask(title: title, date: d.date, time: d.time, priority: d.priority)
+                created = try await dida.createTask(title: title, date: d.date, time: d.time, priority: d.priority, endDate: d.endDate)
             } else {
                 try await ideashell.createTodo(title, date: d.date, time: d.time)
             }
             invalidateHistory()
             calendarDraft = nil
-            showNotice("已添加待办 · " + Day.label(d.date) + (d.time.map { " " + $0 } ?? ""))
+            showNotice("已添加待办 · " + Day.label(d.date) + (d.endDate.map { " → " + Day.label($0) } ?? "") + (d.time.map { " " + $0 } ?? ""))
             await loadOverview(silent: true)
             await loadCalendar()
             if let created { calPane.select(.task(localTask(created.id) ?? created), entry: nil) }

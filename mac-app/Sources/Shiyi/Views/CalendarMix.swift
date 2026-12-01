@@ -21,13 +21,13 @@ struct DayMix: Equatable {
     }
 
     var parts: [Part] = []
-    /// 在这一批日子里的活跃程度 0...1（按这批日子里最忙的一天归一化），决定底色浓淡
-    var level: Double = 0
+    /// 热力档位 0...4（0 = 没有内容；按这批日子的四分位划分），决定底色浓淡
+    var tier = 0
 
     var isEmpty: Bool { parts.isEmpty }
     var total: Double { parts.reduce(0) { $0 + $1.weight } }
     /// 底色浓度：最闲的有内容的一天约 0.04，最忙的一天约 0.30；差别拉开，一眼看出哪天更活跃
-    var intensity: Double { isEmpty ? 0 : 0.04 + 0.26 * level }
+    var intensity: Double { [0, 0.06, 0.14, 0.23, 0.34][min(max(tier, 0), 4)] }
     var summary: String { parts.map(\.text).joined(separator: " · ") }
 
     static let dailyColor = Brand.orange
@@ -82,16 +82,28 @@ extension AppModel {
         return (f, s)
     }
 
+    /// 这天的笔记（不含 Daily Note 本身：Daily Note 的内容已经拆成「日记」条目）
+    func calPlainNotes(on d: String) -> [NoteInfo] {
+        let known = calendarDailyCache[d]?.day?.noteId ?? daily.cachedDays()[d]?.noteId
+        return (calendarNotes[d] ?? []).filter { n in
+            if let known, n.id == known { return false }
+            if n.tags.contains(where: { $0.lowercased().replacingOccurrences(of: "#", with: "") == "daily-note" }) { return false }
+            let t = n.title.trimmed
+            return !(t == d || t.lowercased() == "daily note")
+        }
+    }
+
     /// 这些天各自的渲染图数据（待办 / 笔记 / 结审事项 / 专注时长）
     func calMixes(days: [String]) -> [String: DayMix] {
         let want = Set(days)
         var taskN: [String: Int] = [:]
         for t in calTaskPool { if let d = taskDay(t), want.contains(d) { taskN[d, default: 0] += 1 } }
         let sjz = calSjzByDay()
-        var focus: [String: Int] = [:]
-        for e in FocusLedger.shared.items where !e.isSticky {
+        var focus: [String: Int] = [:], sticky: [String: Int] = [:]
+        for e in FocusLedger.shared.items {
             let d = e.day
-            if want.contains(d) { focus[d, default: 0] += e.minutes }
+            guard want.contains(d) else { continue }
+            if e.isSticky { sticky[d, default: 0] += e.minutes } else { focus[d, default: 0] += e.minutes }
         }
         let cached = daily.cachedDays()
         var out: [String: DayMix] = [:]
@@ -99,32 +111,31 @@ extension AppModel {
             // 日记：这天 Daily Note 里拆出的条数；Daily Note 本身不再算一条笔记
             let dd = calendarDailyCache[d]?.day ?? cached[d]
             let dailyN = dd?.entries.count ?? 0
-            let notes = (calendarNotes[d] ?? []).filter { dailyN == 0 || $0.id != dd?.noteId }.count
-            let m = DayMix.make(daily: dailyN, tasks: taskN[d] ?? 0, notes: notes, sjz: sjz[d] ?? [], focusMin: focus[d] ?? 0)
+            let notes = calPlainNotes(on: d).count
+            let m = DayMix.make(daily: dailyN, tasks: taskN[d] ?? 0, notes: notes, sjz: sjz[d] ?? [],
+                                focusMin: focus[d] ?? 0, stickyMin: sticky[d] ?? 0)
             if !m.isEmpty { out[d] = m }
         }
-        // 按这批日子里最忙的一天归一化（开平方 / 0.7 次幂，让闲的日子也有可见的浓淡）
-        let peak = max(out.values.map(\.total).max() ?? 1, 1)
+        // 热力档位：把有内容的日子按活跃度（构成权重合计）的四分位分成 4 档
+        let sorted = out.values.map(\.total).sorted()
+        func quantile(_ q: Double) -> Double { sorted.isEmpty ? 0 : sorted[min(Int(Double(sorted.count - 1) * q), sorted.count - 1)] }
+        let cuts = [quantile(0.25), quantile(0.5), quantile(0.75)]
         for (d, m) in out {
             var m2 = m
-            m2.level = pow(m.total / peak, 0.7)
+            m2.tier = 1 + cuts.filter { m.total > $0 }.count
             out[d] = m2
         }
         return out
     }
 }
 
-/// 格子底色：构成里权重最大的几种颜色斜向渐变
+/// 格子底色：按活跃度分 4 档的单色热力（空白 → 浅 → 深），档位按这批日子的四分位划分，档与档之间差别明显
 struct DayMixBackground: View {
     let mix: DayMix
     var fade: Double = 1
 
     var body: some View {
-        let top = mix.parts.sorted { $0.weight > $1.weight }.prefix(3).map(\.color)
-        let a = mix.intensity * fade
-        LinearGradient(colors: (top.count == 1 ? top + top : Array(top)).map { $0.opacity(a) },
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-            .allowsHitTesting(false)
+        Brand.orange.opacity(mix.intensity * fade).allowsHitTesting(false)
     }
 }
 
@@ -138,29 +149,13 @@ struct DayMixBar: View {
             let total = max(mix.total, 0.001)
             HStack(spacing: 1) {
                 ForEach(mix.parts) { p in
-                    Capsule().fill(p.color.opacity(0.75))
+                    Capsule().fill(p.color.opacity(0.85))
                         .frame(width: max(g.size.width * p.weight / total - 1, 2))
                 }
             }
         }
         .frame(height: height)
         .allowsHitTesting(false)
-    }
-}
-
-/// 月视图底部的图例：一天里可能出现的全部类型和颜色
-struct DayMixLegend: View {
-    var body: some View {
-        HStack(spacing: 10) {
-            ForEach(Array(DayMix.legend.enumerated()), id: \.offset) { _, p in
-                HStack(spacing: 4) {
-                    Capsule().fill(p.color.opacity(0.85)).frame(width: 12, height: 8)
-                    Text(p.name).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 6)
     }
 }
 

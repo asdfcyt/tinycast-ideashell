@@ -57,6 +57,8 @@ struct HourGridView: View {
                     }
                     .frame(height: rowH * 24)
                     .background(GeometryReader { g in Color.clear.preference(key: GridWidthKey.self, value: g.size.width) })
+                    // 底部留一点空：最后一个小时的块不会贴着下面的收集箱
+                    .padding(.bottom, 28)
                 }
                 .onPreferenceChange(GridWidthKey.self) { gridW = $0 }
                 .onAppear { proxy.scrollTo(startHour, anchor: .top) }
@@ -107,14 +109,20 @@ struct HourGridView: View {
         s.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? s
     }
 
-    /// 日视图右侧的 Daily Note 列：每条按时间落点，撞在一起的往下顺延，不重叠
-    private func dailyLabels(_ entries: [StripEntry]) -> [(entry: StripEntry, y: CGFloat)] {
-        var out: [(entry: StripEntry, y: CGFloat)] = []
-        var bottom: CGFloat = -100
+    /// 日视图右侧的 Daily Note 列：每条按时间落点；撞在一起的先放到第二列并排，两列都占着才往下顺延，不重叠
+    private func dailyLabels(_ entries: [StripEntry]) -> [(entry: StripEntry, y: CGFloat, col: Int)] {
+        var out: [(entry: StripEntry, y: CGFloat, col: Int)] = []
+        var bottoms: [CGFloat] = [-100, -100]
+        let pitch: CGFloat = 15
         for e in entries.sorted(by: { minutes($0.time) < minutes($1.time) }) {
-            let y = max(CGFloat(minutes(e.time)) / 60 * rowH, bottom)
-            out.append((entry: e, y: y))
-            bottom = y + 18
+            let want = CGFloat(minutes(e.time)) / 60 * rowH
+            if let c = bottoms.firstIndex(where: { $0 <= want }) {
+                out.append((entry: e, y: want, col: c)); bottoms[c] = want + pitch
+            } else {
+                let c = bottoms[0] <= bottoms[1] ? 0 : 1
+                let y = bottoms[c]
+                out.append((entry: e, y: y, col: c)); bottoms[c] = y + pitch
+            }
         }
         return out
     }
@@ -127,12 +135,12 @@ struct HourGridView: View {
     private func sjzLabel(_ s: SjzCalItem) -> some View {
         HStack(spacing: 5) {
             Image(systemName: s.icon).font(.system(size: 9)).foregroundStyle(s.color).frame(width: 8)
-            Text(s.clock).font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
-            Text(s.title).font(.system(size: 11)).lineLimit(1).strikethrough(s.settled)
+            Text(s.clock).font(.system(size: 9.5)).monospacedDigit().foregroundStyle(.secondary)
+            Text(s.title).font(.system(size: 10.5)).lineLimit(1).strikethrough(s.settled)
                 .foregroundStyle(s.settled ? Color.secondary : Color.primary)
         }
         .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 16)
+        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
         .background(s.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { model.openCalItem(s) }
@@ -144,12 +152,12 @@ struct HourGridView: View {
     private func dailyLabel(_ e: DailyEntry, day: String) -> some View {
         HStack(spacing: 5) {
             Circle().fill(Brand.orange).frame(width: 6, height: 6)
-            Text(e.time).font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
-            Text(firstLine(e.text)).font(.system(size: 11)).lineLimit(1).strikethrough(e.struck)
+            Text(e.time).font(.system(size: 9.5)).monospacedDigit().foregroundStyle(.secondary)
+            Text(firstLine(e.text)).font(.system(size: 10.5)).lineLimit(1).strikethrough(e.struck)
                 .foregroundStyle(e.struck ? Color.secondary : Color.primary)
         }
         .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 16)
+        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { model.selectCalendarDay(day) }
@@ -243,11 +251,11 @@ struct HourGridView: View {
                 .frame(width: gutter)
             ForEach(Array(days.enumerated()), id: \.element) { ci, d in
                 let allDay = model.calendarTasks(on: d).filter { $0.time == nil && !layout.spannedIds.contains($0.id) }
-                let notes = model.calendarNotes[d]?.count ?? 0
+                let notes = model.calPlainNotes(on: d).count
                 // 有具体时间的结审事项（线索 / 想法 / 小结…）落在下面的时间格里；这里只放没有时间的，归成「N 份…」
                 let sjzGroups = SjzGroup.groups(model.calSjzItems(on: d).filter { $0.clock.isEmpty && !layout.spannedIds.contains($0.id) })
                 let holiday = model.holidays[d]
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     // 只给盖住这一列的横条留位置，没有条经过的列不留空
                     if layout.lanes(at: ci) > 0 { Color.clear.frame(height: CGFloat(layout.lanes(at: ci)) * 18 - 2) }
                     if let h = holiday {
@@ -269,7 +277,7 @@ struct HourGridView: View {
                             Text("\(dn) 条日记").font(.system(size: 11))
                         }
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 16)
+                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
                         .padding(.horizontal, 5)
                     }
                     if notes > 0 {
@@ -278,7 +286,7 @@ struct HourGridView: View {
                             Text("\(notes) 条笔记").font(.system(size: 11))
                         }
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 16)
+                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
                         .padding(.horizontal, 5)
                     }
                     ForEach(sjzGroups) { g in SjzCountChip(group: g).padding(.horizontal, -4) }
@@ -351,15 +359,45 @@ struct HourGridView: View {
         return (out, max(ends.count, 1))
     }
 
+    /// 专注条的宽度（每列最左边）
+    private static let railW: CGFloat = 5
+
+    /// 每列最左边的竖向专注条：这一天实际专注（红）/ 结审工作（靛蓝）的时段，按真实起止时间落在时间格上；停着看是哪件事
+    private func focusItems(_ d: String) -> [FocusLedgerEntry] {
+        FocusLedger.shared.items.filter { $0.day == d && $0.minutes > 0 }
+    }
+
+    private func focusRail(_ d: String) -> some View {
+        let items = focusItems(d)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, e in
+                let c = Day.cal.dateComponents([.hour, .minute], from: e.startDate)
+                let startMin = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                let h = max(CGFloat(e.minutes) / 60 * rowH, 3)
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(e.isSticky ? DayMix.sjzWorkColor : DayMix.focusColor)
+                    .frame(width: 4, height: h)
+                    .offset(x: 0.5, y: CGFloat(startMin) / 60 * rowH)
+                    .help("\(String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)) · \(e.isSticky ? "结审工作" : "专注") \(DayMix.focusText(e.minutes))" + (e.title.isEmpty ? "" : "\n" + e.title))
+            }
+        }
+        .frame(width: Self.railW, height: rowH * 24, alignment: .topLeading)
+    }
+
     private func column(_ d: String) -> some View {
         let timed = model.calendarTasks(on: d).filter { $0.time != nil }
         let layout = place(timed)
         let selected = d == model.calendarDay && days.count > 1
         let entries = stripEntries(d)
+        let labels = days.count == 1 ? dailyLabels(entries) : []
+        let cols = (labels.map(\.col).max() ?? 0) + 1
         return GeometryReader { geo in
-            // 日视图：右边留一列放 Daily Note，待办在左边并排
-            let strip: CGFloat = days.count == 1 && !entries.isEmpty ? min(max(geo.size.width * 0.38, 150), 280) : 0
-            let laneW = (geo.size.width - strip) / CGFloat(layout.lanes)
+            // 日视图：右边留一列放 Daily Note，待办在左边并排；记录太密时分成两列
+            let strip: CGFloat = days.count == 1 && !entries.isEmpty
+                ? (cols > 1 ? min(max(geo.size.width * 0.58, 300), 460) : min(max(geo.size.width * 0.38, 150), 280)) : 0
+            // 专注条不占位置：待办块正常摆放，专注条画在最上面，穿过待办块
+            let rail: CGFloat = 0
+            let laneW = (geo.size.width - strip - rail) / CGFloat(layout.lanes)
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(dropTarget == d ? Brand.orange.opacity(0.2) : (selected ? Brand.orange.opacity(0.06) : .clear))
                 // 接收点击的底层：双击新建待办，单击选中这一天（点空白处也会收起右侧的详情）
@@ -405,16 +443,20 @@ struct HourGridView: View {
                 }
                 ForEach(layout.placed) { p in
                     block(p.task)
-                        .frame(width: max(laneW - 3, 10), height: rowH * CGFloat(blockMinutes) / 60 - 2, alignment: .topLeading)
-                        .offset(x: CGFloat(p.lane) * laneW + 1, y: CGFloat(p.start) / 60 * rowH + 1)
+                        .frame(width: max(laneW - 3, 10),
+                               height: max(min(rowH * CGFloat(blockMinutes) / 60 - 2, rowH * 24 - CGFloat(p.start) / 60 * rowH - 2), 16),
+                               alignment: .topLeading)
+                        .offset(x: rail + CGFloat(p.lane) * laneW + 1, y: CGFloat(p.start) / 60 * rowH + 1)
                 }
+                focusRail(d)
                 if strip > 0 {
                     Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 0.5, height: rowH * 24)
                         .offset(x: geo.size.width - strip).allowsHitTesting(false)
-                    ForEach(Array(dailyLabels(entries).enumerated()), id: \.offset) { _, item in
+                    let labelW = (strip - 8 - CGFloat(cols - 1) * 4) / CGFloat(cols)
+                    ForEach(Array(labels.enumerated()), id: \.offset) { _, item in
                         stripLabel(item.entry, day: d)
-                            .frame(width: strip - 8)
-                            .offset(x: geo.size.width - strip + 4, y: item.y)
+                            .frame(width: labelW)
+                            .offset(x: geo.size.width - strip + 4 + CGFloat(item.col) * (labelW + 4), y: item.y)
                     }
                 } else if days.count > 1, !entries.isEmpty {
                     dailyDots(entries, day: d, width: geo.size.width)
@@ -461,7 +503,6 @@ struct HourGridView: View {
         .padding(.horizontal, 5).padding(.vertical, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(color.opacity(t.done ? 0.14 : 0.28), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .overlay(alignment: .leading) { Rectangle().fill(color).frame(width: 3).clipShape(RoundedRectangle(cornerRadius: 1.5)) }
         .foregroundStyle(t.done ? Color.secondary : Color.primary)
         .overlay {
             // 在右侧展开了详情的那一块描一圈边
@@ -554,13 +595,19 @@ private struct MiniMonth: View {
                 .font(.system(size: 12, weight: isToday ? .bold : .regular)).monospacedDigit()
                 .foregroundStyle(color)
                 .frame(maxWidth: .infinity, minHeight: 24)
-                .background {
+                .background(alignment: .top) {
                     if isToday { Circle().fill(Color.red).frame(width: 22, height: 22) }
                     else if selected { Circle().stroke(Brand.orange, lineWidth: 1.5).frame(width: 22, height: 22) }
                 }
                 .background {
-                    // 渲染图：和月视图一样，按这一天的构成调底色
-                    if !mix.isEmpty { DayMixBackground(mix: mix).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)).padding(1) }
+                    // 热力底色 + 底边构成条：和月视图一样
+                    if !mix.isEmpty {
+                        ZStack(alignment: .bottom) {
+                            DayMixBackground(mix: mix)
+                            DayMixBar(mix: mix, height: 2).padding(.horizontal, 4).padding(.bottom, 2)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous)).padding(1)
+                    }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { model.selectCalendarDay(d, mode: .day) }

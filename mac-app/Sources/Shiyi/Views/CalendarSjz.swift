@@ -114,7 +114,7 @@ struct SjzCountChip: View {
         .foregroundStyle(group.overdue ? Color.red : Color.secondary)
         .padding(.horizontal, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 16)
+        .frame(height: 14)
         .padding(.horizontal, 4)
         .opacity(fade)
         .contentShape(Rectangle())

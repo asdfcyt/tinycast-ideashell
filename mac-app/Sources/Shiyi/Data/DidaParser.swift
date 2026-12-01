@@ -79,6 +79,9 @@ enum DidaParser {
             let allDay = (o["isAllDay"] as? NSNumber)?.boolValue == true
             let due = parseDate(str(o, "dueDate") ?? str(o, "startDate"), isAllDay: allDay)
             let status = int(o, "status")
+            // 跨天任务：开始日早于截止日才记起点（日历里画成横条）；单天的任务不记
+            let startDay = parseDate(str(o, "startDate"), isAllDay: allDay).date
+            let spanStart: String? = (startDay != nil && due.date != nil && startDay! < due.date!) ? startDay : nil
             let completed = str(o, "completedTime")
             let tags = (o["tags"] as? [Any])?.compactMap { $0 as? String } ?? []
             let repeatFlag = str(o, "repeatFlag").flatMap { $0.trimmed.isEmpty ? nil : $0 }
@@ -95,7 +98,8 @@ enum DidaParser {
                 done: status == 2 || (status == nil && completed != nil),
                 completedAt: parseMs(completed),
                 createdAt: parseMs(str(o, "createdTime")),
-                repeatFlag: repeatFlag
+                repeatFlag: repeatFlag,
+                startDate: spanStart
             ))
         }
         return tasks
