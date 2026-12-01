@@ -85,7 +85,15 @@ struct ReaderAIBar: View {
             adoptSelection(reader.selection)
             if open { focusSoon() }
         }
-        .onExitCommand { if hasCard { collapsed = true } else if open { open = false } }
+        // 键盘：⌘J 展开 / 收起助手，Esc 收起（对话还在），⌘↩ 发送（发送按钮上）
+        .onExitCommand { if open { open = false } }
+        .background {
+            ZStack {
+                Button("") { open.toggle() }.keyboardShortcut("j", modifiers: .command)
+                if open { Button("") { open = false }.keyboardShortcut(.escape, modifiers: []) }
+            }
+            .frame(width: 0, height: 0).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 
     /// 等展开动画走得差不多再把光标放进输入框，免得动画中途输入框抢焦点卡一下
@@ -112,6 +120,11 @@ struct ReaderAIBar: View {
                 Text("AI 阅读助手").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
                 if !chat.turns.isEmpty {
+                    Menu {
+                        Button("导出这次对话为 Markdown…") { if let r = chat.snapshot() { ReaderChatHistory.export([r], name: r.title) } }
+                        Button("复制为 Markdown") { if let r = chat.snapshot() { ReaderChatHistory.copyMarkdown([r]) } }
+                    } label: { Image(systemName: "square.and.arrow.up").font(.system(size: 11, weight: .semibold)) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().foregroundStyle(.tertiary).help("导出这次对话")
                     Button { chat.clear(); collapsed = false } label: { Image(systemName: "square.and.pencil").font(.system(size: 11, weight: .semibold)) }
                         .buttonStyle(.plain).foregroundStyle(.tertiary).help("开始新对话（现在这次留在历史对话里）")
                 }
@@ -260,7 +273,7 @@ struct ReaderAIBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(open ? "收起 AI 助手" : "AI 阅读助手：摘要、白话、解释选中、提问")
+            .help(open ? "收起 AI 助手（⌘J / Esc）" : "AI 阅读助手：摘要、白话、解释选中、提问（⌘J）")
         }
         .background { glass(Capsule()) }
         .clipShape(Capsule())
@@ -302,6 +315,8 @@ struct ReaderAIBar: View {
                 Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 20)) }
                     .buttonStyle(.plain).foregroundStyle(question.trimmed.isEmpty ? Color.secondary.opacity(0.35) : Brand.orange)
                     .disabled(question.trimmed.isEmpty)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("发送（回车或 ⌘↩）")
             }
         }
     }
@@ -367,6 +382,9 @@ private struct ReaderChatHistoryList: View {
     let currentID: String
     let pick: (ReaderChatRecord) -> Void
     @State private var hover: String?
+    @State private var query = ""
+    /// 按文章归档：同一篇文章的多次对话收在一起
+    @AppStorage("readerChatGroupByArticle") private var grouped = false
 
     private static let relative: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
@@ -375,43 +393,115 @@ private struct ReaderChatHistoryList: View {
         return f
     }()
 
+    private var q: String { query.trimmed }
+    private var filtered: [ReaderChatRecord] { q.isEmpty ? history.records : history.records.filter { $0.matches(q) } }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text("历史对话").font(.system(size: 12.5, weight: .semibold))
                 Text("\(history.records.count)").font(.system(size: 11.5)).foregroundStyle(.tertiary)
                 Spacer()
+                Button { grouped.toggle() } label: {
+                    Image(systemName: grouped ? "folder.fill" : "folder").font(.system(size: 12))
+                        .foregroundStyle(grouped ? Brand.orange : Color.secondary)
+                }
+                .buttonStyle(.plain).help(grouped ? "按时间排列" : "按文章归档")
+                Menu {
+                    Button("导出全部为 Markdown…") { ReaderChatHistory.export(history.records, name: "拾忆 AI 阅读对话") }
+                    Button("复制全部为 Markdown") { ReaderChatHistory.copyMarkdown(history.records) }
+                    if !q.isEmpty, !filtered.isEmpty {
+                        Divider()
+                        Button("导出搜索结果（\(filtered.count)）…") { ReaderChatHistory.export(filtered, name: "AI 阅读对话 · \(q)") }
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up").font(.system(size: 12))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("导出")
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 8)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.tertiary)
+                TextField("搜索标题、问题、回答", text: $query).textFieldStyle(.plain).font(.system(size: 12.5))
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)) }
+                        .buttonStyle(.plain).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.horizontal, 12).padding(.bottom, 8)
             Divider()
-            if history.records.isEmpty {
-                Text("还没有对话").font(.callout).foregroundStyle(.tertiary)
+            let list = filtered
+            if list.isEmpty {
+                Text(history.records.isEmpty ? "还没有对话" : "没有找到「\(q)」")
+                    .font(.callout).foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity).padding(.vertical, 24)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(history.records) { r in row(r) }
-                    }
-                    .padding(6)
+                    LazyVStack(alignment: .leading, spacing: 2) { content(list) }
+                        .padding(6)
                 }
-                .frame(maxHeight: 360)
+                .frame(maxHeight: 380)
             }
         }
-        .frame(width: 330)
+        .frame(width: 350)
     }
 
-    private func row(_ r: ReaderChatRecord) -> some View {
+    @ViewBuilder private func content(_ list: [ReaderChatRecord]) -> some View {
+        let pins = list.filter { $0.pinned == true }
+        let rest = list.filter { $0.pinned != true }
+        if !pins.isEmpty {
+            sectionLabel("置顶", icon: "pin.fill")
+            ForEach(pins) { r in row(r, showTitle: true) }
+        }
+        if grouped {
+            // 按文章归档：文章按最近一次对话排序，里面的对话新的在前
+            let urls = rest.reduce(into: [String]()) { if !$0.contains($1.url) { $0.append($1.url) } }
+            ForEach(urls, id: \.self) { u in
+                let g = rest.filter { $0.url == u }
+                if let first = g.first {
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.text").font(.system(size: 10.5)).foregroundStyle(Brand.orange)
+                        Text(first.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        Text("\(g.count)").font(.system(size: 11)).foregroundStyle(.tertiary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 3)
+                    .contextMenu {
+                        Button("导出这篇文章的对话…") { ReaderChatHistory.export(g, name: first.title) }
+                        Button("复制为 Markdown") { ReaderChatHistory.copyMarkdown(g) }
+                    }
+                    ForEach(g) { r in row(r, showTitle: false) }
+                }
+            }
+        } else {
+            if !pins.isEmpty, !rest.isEmpty { sectionLabel("最近", icon: "clock") }
+            ForEach(rest) { r in row(r, showTitle: true) }
+        }
+    }
+
+    private func sectionLabel(_ text: String, icon: String) -> some View {
+        Label(text, systemImage: icon).font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+    }
+
+    private func row(_ r: ReaderChatRecord, showTitle: Bool) -> some View {
         let asks = r.turns.filter { $0.role == .user }.count
         let on = r.id == currentID
+        let hit = q.isEmpty ? nil : r.snippet(q)
         return Button { pick(r) } label: {
             VStack(alignment: .leading, spacing: 3) {
-                Text(r.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Text(r.firstQuestion).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                if showTitle { Text(r.title).font(.system(size: 13, weight: .medium)).lineLimit(1) }
+                Text(r.firstQuestion).font(.system(size: showTitle ? 12 : 13, weight: showTitle ? .regular : .medium))
+                    .foregroundStyle(showTitle ? .secondary : .primary).lineLimit(1)
+                if let hit { Text(hit).font(.system(size: 11.5)).foregroundStyle(Brand.orange).lineLimit(1) }
                 Text(Self.relative.localizedString(for: r.updated, relativeTo: Date()) + " · \(asks) 问")
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10).padding(.vertical, 7)
+            .padding(.leading, showTitle ? 0 : 12)
             .background(on ? Brand.orange.opacity(0.13) : (hover == r.id ? Color.primary.opacity(0.06) : Color.clear),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
@@ -419,10 +509,27 @@ private struct ReaderChatHistoryList: View {
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
             if hover == r.id {
-                Button { history.remove(r.id) } label: { Image(systemName: "trash").font(.system(size: 11)) }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).padding(.trailing, 12).help("删除这次对话")
+                HStack(spacing: 10) {
+                    Button { history.togglePin(r.id) } label: { Image(systemName: r.pinned == true ? "pin.slash" : "pin").font(.system(size: 11)) }
+                        .help(r.pinned == true ? "取消置顶" : "置顶")
+                    Button { history.remove(r.id) } label: { Image(systemName: "trash").font(.system(size: 11)) }
+                        .help("删除这次对话")
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.trailing, 8)
+            } else if r.pinned == true {
+                Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Brand.orange).padding(.trailing, 10)
             }
         }
         .onHover { hover = $0 ? r.id : (hover == r.id ? nil : hover) }
+        .contextMenu {
+            Button(r.pinned == true ? "取消置顶" : "置顶") { history.togglePin(r.id) }
+            Button("导出 Markdown…") { ReaderChatHistory.export([r], name: r.title) }
+            Button("复制为 Markdown") { ReaderChatHistory.copyMarkdown([r]) }
+            Divider()
+            Button("删除", role: .destructive) { history.remove(r.id) }
+        }
     }
 }

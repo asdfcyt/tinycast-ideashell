@@ -18,7 +18,7 @@ struct FeedsSidebar: View {
                 if list.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "tray").font(.system(size: 28)).foregroundStyle(.tertiary)
-                        Text(store.selection == .unread ? "没有未读文章了" : "这里还没有文章").font(.callout).foregroundStyle(.secondary)
+                        Text(store.selection == .unread ? "没有未读文章了，读过的在「全部文章」里" : "这里还没有文章").font(.callout).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -40,6 +40,7 @@ struct FeedsSidebar: View {
         HStack(spacing: 8) {
             Menu {
                 Button { store.selection = .unread } label: { Text(mark(.unread) + "全部未读　\(store.unread(.unread))") }
+                Button { store.selection = .all } label: { Text(mark(.all) + "全部文章") }
                 Button { store.selection = .starred } label: { Text(mark(.starred) + "星标　\(store.unread(.starred))") }
                 if !store.sources.isEmpty { Divider() }
                 ForEach(store.sources) { s in

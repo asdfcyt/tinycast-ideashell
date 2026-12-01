@@ -32,6 +32,7 @@ struct FeedItem: Codable, Identifiable, Hashable {
 
 enum FeedSel: Hashable {
     case unread
+    case all
     case starred
     case feed(String)
 }
@@ -240,7 +241,12 @@ final class FeedStore: ObservableObject {
 
     @Published private(set) var sources: [FeedSource] = []
     @Published private(set) var items: [FeedItem] = []
-    @Published var selection: FeedSel = .unread
+    @Published var selection: FeedSel = .unread {
+        didSet { if selection != oldValue { opened = [] } }
+    }
+    /// 在「全部未读」里点开读过的文章：读完先不从列表里消失（变成灰色已读），换个范围或手动清理后才收走，
+    /// 这样点一篇不会少一篇，想回头再看也找得到。
+    @Published private(set) var opened: Set<String> = []
     @Published var refreshing = false
 
     static let presets: [FeedPreset] = [
@@ -308,6 +314,7 @@ final class FeedStore: ObservableObject {
     func unread(_ sel: FeedSel) -> Int {
         switch sel {
         case .unread: return items.filter { !$0.read }.count
+        case .all: return items.filter { !$0.read }.count
         case .starred: return items.filter { $0.starred }.count
         case .feed(let id): return items.filter { $0.feed == id && !$0.read }.count
         }
@@ -316,7 +323,8 @@ final class FeedStore: ObservableObject {
     func visible(_ sel: FeedSel) -> [FeedItem] {
         let list: [FeedItem]
         switch sel {
-        case .unread: list = items.filter { !$0.read }
+        case .unread: list = items.filter { !$0.read || opened.contains($0.id) }
+        case .all: list = items
         case .starred: list = items.filter { $0.starred }
         case .feed(let id): list = items.filter { $0.feed == id }
         }
@@ -326,6 +334,7 @@ final class FeedStore: ObservableObject {
     func title(of sel: FeedSel) -> String {
         switch sel {
         case .unread: return "全部未读"
+        case .all: return "全部文章"
         case .starred: return "星标"
         case .feed(let id): return source(id)?.title ?? "订阅"
         }
@@ -374,7 +383,10 @@ final class FeedStore: ObservableObject {
 
     // MARK: 修改
 
-    func setRead(_ id: String, _ v: Bool) {
+    /// `keepListed`：是从列表里点开读的——在「全部未读」里先留着，不要一点就消失
+    func setRead(_ id: String, _ v: Bool, keepListed: Bool = false) {
+        if v && keepListed && selection == .unread { opened.insert(id) }
+        if !v { opened.remove(id) }
         guard let i = items.firstIndex(where: { $0.id == id }), items[i].read != v else { return }
         items[i].read = v
         scheduleSave()
@@ -387,9 +399,10 @@ final class FeedStore: ObservableObject {
     }
 
     func markAllRead(_ sel: FeedSel) {
+        opened = []
         for i in items.indices {
             switch sel {
-            case .unread: items[i].read = true
+            case .unread, .all: items[i].read = true
             case .starred: if items[i].starred { items[i].read = true }
             case .feed(let id): if items[i].feed == id { items[i].read = true }
             }

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /*
  * 阅读器里的 AI 助手：针对当前这篇文章的连续对话。
@@ -23,8 +24,60 @@ struct ReaderChatRecord: Codable, Identifiable, Equatable {
     var generic: Bool
     var updated: Date
     var turns: [ReaderChat.Turn]
+    /// 置顶（旧数据里没有这一项，所以是可选的）
+    var pinned: Bool? = nil
 
     var firstQuestion: String { turns.first(where: { $0.role == .user })?.text ?? "" }
+
+    /// 搜索：标题、链接、每一句问和答里有没有这个词
+    func matches(_ q: String) -> Bool {
+        if title.localizedCaseInsensitiveContains(q) || url.localizedCaseInsensitiveContains(q) { return true }
+        return turns.contains { $0.text.localizedCaseInsensitiveContains(q) || $0.quote.localizedCaseInsensitiveContains(q) }
+    }
+
+    /// 搜索命中时，在列表里显示命中的那句话的前后一小段
+    func snippet(_ q: String) -> String? {
+        for t in turns {
+            for src in [t.text, t.quote] {
+                let flat = src.replacingOccurrences(of: "\n", with: " ")
+                guard let fr = flat.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
+                let a = flat.index(fr.lowerBound, offsetBy: -14, limitedBy: flat.startIndex) ?? flat.startIndex
+                let b = flat.index(fr.upperBound, offsetBy: 44, limitedBy: flat.endIndex) ?? flat.endIndex
+                return (a > flat.startIndex ? "…" : "") + String(flat[a ..< b]) + (b < flat.endIndex ? "…" : "")
+            }
+        }
+        return nil
+    }
+
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    /// 导出成 Markdown：`level` 是标题层级（单次导出 1，整篇文章下的多次对话用 3）
+    func markdown(level: Int = 1) -> String {
+        let h = String(repeating: "#", count: level)
+        var out = level == 1 ? "# \(title)\n\n> [原文](\(url)) · \(Self.dateFmt.string(from: updated))\n\n" : "\(h) \(Self.dateFmt.string(from: updated))\n\n"
+        for t in turns {
+            switch t.role {
+            case .user:
+                if !t.quote.isEmpty {
+                    out += t.quote.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n") + "\n\n"
+                }
+                out += "**我：** " + t.text + "\n\n"
+            case .assistant:
+                let body = t.summary && !t.prompt.isEmpty ? t.prompt : t.text
+                out += "**AI：**\n\n" + Self.stripCites(body) + "\n\n"
+            }
+        }
+        return out
+    }
+
+    static func stripCites(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\s?\[\d{1,3}\](?!\()"#, with: "", options: .regularExpression)
+    }
 }
 
 @MainActor
@@ -46,10 +99,61 @@ final class ReaderChatHistory: ObservableObject {
     func latest(forKey key: String) -> ReaderChatRecord? { records.first { $0.url == key } }
 
     func save(_ r: ReaderChatRecord) {
+        var r = r
+        r.pinned = record(r.id)?.pinned
         records.removeAll { $0.id == r.id }
         records.insert(r, at: 0)
-        if records.count > Self.limit { records.removeLast(records.count - Self.limit) }
+        // 超出上限时丢最旧的，置顶的不丢
+        while records.count > Self.limit, let i = records.lastIndex(where: { $0.pinned != true }) { records.remove(at: i) }
         scheduleSave()
+    }
+
+    func togglePin(_ id: String) {
+        guard let i = records.firstIndex(where: { $0.id == id }) else { return }
+        records[i].pinned = records[i].pinned == true ? nil : true
+        scheduleSave()
+    }
+
+    /// 把一批对话按文章归在一起，整理成一份 Markdown
+    static func markdown(_ list: [ReaderChatRecord]) -> String {
+        if list.count == 1 { return list[0].markdown() }
+        var order: [String] = []
+        var groups: [String: [ReaderChatRecord]] = [:]
+        for r in list {
+            if groups[r.url] == nil { order.append(r.url) }
+            groups[r.url, default: []].append(r)
+        }
+        var out = "# 拾忆 · AI 阅读对话\n\n"
+        for u in order {
+            guard let g = groups[u], let first = g.first else { continue }
+            out += "## \(first.title)\n\n> [原文](\(u))\n\n"
+            for r in g.sorted(by: { $0.updated < $1.updated }) { out += r.markdown(level: 3) }
+        }
+        return out
+    }
+
+    /// 存成 .md 文件
+    static func export(_ list: [ReaderChatRecord], name: String) {
+        guard !list.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        let safe = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        panel.nameFieldStringValue = (safe.isEmpty ? "AI 阅读对话" : String(safe.prefix(50))) + ".md"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try markdown(list).write(to: url, atomically: true, encoding: .utf8)
+            AppModel.current?.showNotice("已导出")
+        } catch {
+            AppModel.current?.showNotice("导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    static func copyMarkdown(_ list: [ReaderChatRecord]) {
+        guard !list.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(markdown(list), forType: .string)
+        AppModel.current?.showNotice("已复制 Markdown")
     }
 
     func remove(_ id: String) {
@@ -273,16 +377,21 @@ final class ReaderChat: ObservableObject {
         status = ""
     }
 
-    private func persist() {
-        guard let key = convoKey else { return }
+    /// 当前这次对话的快照（保存历史、导出用）
+    func snapshot() -> ReaderChatRecord? {
+        guard let key = convoKey else { return nil }
         let kept = turns.filter { !($0.role == .assistant && $0.text.isEmpty) }
-        guard !kept.isEmpty else { return }
+        guard !kept.isEmpty else { return nil }
         if let reader, ReaderCache.key(reader.url) == key {
             let t = reader.pageTitle.replacingOccurrences(of: "最新财新周刊｜", with: "").trimmed
             if !t.isEmpty { convoTitle = t }
         }
         if convoTitle.isEmpty { convoTitle = URL(string: key)?.host ?? "文章" }
-        ReaderChatHistory.shared.save(ReaderChatRecord(id: convoID, url: key, title: convoTitle, generic: convoGeneric, updated: Date(), turns: kept))
+        return ReaderChatRecord(id: convoID, url: key, title: convoTitle, generic: convoGeneric, updated: Date(), turns: kept)
+    }
+
+    private func persist() {
+        if let r = snapshot() { ReaderChatHistory.shared.save(r) }
     }
 
     // MARK: 生成

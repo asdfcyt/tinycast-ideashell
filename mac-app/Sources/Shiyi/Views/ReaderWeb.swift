@@ -206,6 +206,16 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     /// 页面里当前选中的文字（右键菜单用；AI 助手也据此显示「引用」）
     @Published private(set) var selection = ""
 
+    /// 选区在网页里的位置（第一行和最后一行的矩形，已换算成视图坐标），选区旁的 AI 浮条用
+    struct SelRect: Equatable { var first: CGRect; var last: CGRect }
+    @Published private(set) var selectionRect: SelRect?
+    /// 点过浮条上的按钮：这一段选中的文字不再弹浮条（选别的文字才会再弹）
+    private var barDismissed = ""
+    func dismissSelectionBar() {
+        barDismissed = selection
+        selectionRect = nil
+    }
+
     /// 这篇文章的 AI 对话（换文章就清空）
     let chat = ReaderChat()
     /// 每次要求打开 AI 助手条加一（右键菜单、工具栏之外的入口用）
@@ -446,11 +456,36 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
           });
           try { document.oncontextmenu = null; document.onselectstart = null; document.oncopy = null; } catch (e) {}
           // 选中的文字同步给原生（右键菜单用）
-          var selTimer = null;
+          // 同时带上选区的位置（选区第一行 / 最后一行的矩形），原生在选区旁边弹出 AI 浮条
+          var selTimer = null, mouseDown = false, scTimer = 0;
+          function selInfo() {
+            var s = window.getSelection(), t = String(s).slice(0, 6000), r = null;
+            if (t.trim() && s.rangeCount) {
+              var rs = s.getRangeAt(0).getClientRects();
+              if (rs.length) {
+                var f = rs[0], l = rs[rs.length - 1];
+                r = [f.left, f.top, f.width, f.height, l.left, l.top, l.width, l.height];
+              }
+            }
+            return { sel: t, rect: r, w: window.innerWidth };
+          }
           document.addEventListener('selectionchange', function () {
             clearTimeout(selTimer);
-            selTimer = setTimeout(function () { post({ sel: String(window.getSelection()).slice(0, 6000) }); }, 120);
+            // 鼠标还按着（正在拖选）时先不报，松开再报，浮条才不会在拖的过程中一直跳
+            selTimer = setTimeout(function () { if (!mouseDown) { post(selInfo()); } }, 120);
           });
+          window.addEventListener('mousedown', function (e) { if (e.button === 0) { mouseDown = true; } }, true);
+          window.addEventListener('mouseup', function () {
+            mouseDown = false;
+            clearTimeout(selTimer);
+            selTimer = setTimeout(function () { post(selInfo()); }, 30);
+          }, true);
+          window.addEventListener('blur', function () { mouseDown = false; });
+          // 滚动时选区位置变了，浮条要跟着走
+          window.addEventListener('scroll', function () {
+            if (scTimer) { return; }
+            scTimer = setTimeout(function () { scTimer = 0; if (String(window.getSelection())) { post(selInfo()); } }, 40);
+          }, true);
           // AIHOT 的条目页 / 日报页：只留 <article>，藏掉导航栏、侧栏、底部工具条
           // 让正文容器及其祖先都跟着窗口宽度走：去掉站点自己写的固定宽度 / 左右边距 / 浮动，否则窗口一变就左右错位
           function fluid(A) {
@@ -813,7 +848,18 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
 
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let d = message.body as? [String: Any] else { return }
-        if let s = d["sel"] as? String { selection = s; return }
+        if let s = d["sel"] as? String {
+            if selection != s { selection = s; barDismissed = "" }
+            var r: SelRect?
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.count >= 2, barDismissed != s, let a = d["rect"] as? [Double], a.count == 8, let vw = d["w"] as? Double, vw > 0 {
+                let k = Double(webView.bounds.width) / vw
+                r = SelRect(first: CGRect(x: a[0] * k, y: a[1] * k, width: a[2] * k, height: a[3] * k),
+                            last: CGRect(x: a[4] * k, y: a[5] * k, width: a[6] * k, height: a[7] * k))
+            }
+            if selectionRect != r { selectionRect = r }
+            return
+        }
         if d["sumClose"] != nil { removeSummary(); return }
         if let out = d["lwOut"] as? Bool {
             if lifeweekLoggedIn == out {
@@ -958,6 +1004,8 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         article = false
         locked = false
         selection = ""
+        selectionRect = nil
+        barDismissed = ""
         trGen += 1
         translateMode = .off
         translating = false

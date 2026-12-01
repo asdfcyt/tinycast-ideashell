@@ -98,7 +98,7 @@ struct ReadingView: View {
         .onChange(of: feedPick) { _, id in
             webShown = false
             guard let id else { return }
-            feeds.setRead(id, true)
+            feeds.setRead(id, true, keepListed: true)
             // 点进来就直接读：带全文的用订阅里的全文，其余打开原文页并自动重排；财新 / 三联用各自的专用排版
             if let it = feeds.item(id) { openFeedItem(it, original: false) }
         }
@@ -263,7 +263,7 @@ struct ReadingView: View {
                 if let it = feedItem {
                     feeds.selection = .feed(it.feed)
                     try? await Task.sleep(nanoseconds: 120_000_000)
-                    if feedPick == it.id { feeds.setRead(it.id, true); openFeedItem(it, original: false) }
+                    if feedPick == it.id { feeds.setRead(it.id, true, keepListed: true); openFeedItem(it, original: false) }
                     else { feedPick = it.id }   // 选中后由 onChange 打开
                 } else {
                     reader.open(u, generic: true)
@@ -405,6 +405,14 @@ struct ReadingView: View {
             VStack(spacing: 0) {
                 if source != .aihot && source != .feeds && reader.article && reader.locked { lockedBanner }
                 ReaderWebView(controller: reader)
+                    // 选中文字后，选区旁边的 AI 小浮条（解释 / 白话 / 翻译 / 追问）
+                    .overlay(alignment: .topLeading) {
+                        if reader.article, let r = reader.selectionRect {
+                            ReaderSelectionBar(reader: reader, rect: r)
+                                .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.smooth(duration: 0.18), value: reader.selectionRect != nil)
                     // AI 助手：正文右下角的悬浮圆钮，点开后向左展开成输入胶囊
                     .overlay(alignment: .bottomTrailing) {
                         if reader.article {
