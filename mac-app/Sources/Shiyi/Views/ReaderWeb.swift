@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 /*
@@ -32,6 +33,8 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     @Published var theme: String { didSet { save(theme, "theme") } }
     /// song 宋体 / hei 黑体 / kai 楷体
     @Published var font: String { didSet { save(font, "font") } }
+    /// 自定义字体的字体族名（font == "custom" 时用）
+    @Published var customFont: String { didSet { save(customFont, "customFont") } }
     /// 行距（倍数）
     @Published var leading: Double { didSet { save(leading, "leading") } }
     /// 正文栏宽（px）
@@ -243,17 +246,19 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// 恢复出厂的排版
     func resetTypography() {
-        size = 19; font = "song"; leading = 1.95; width = 680; pad = 28; indent = true; justify = true
+        size = 19; font = "song"; customFont = ""; leading = 1.95; width = 680; pad = 28; indent = true; justify = true
     }
 
     private static let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
 
     override init() {
+        Self.registerSavedFonts()
         let ud = UserDefaults.standard
         let d = ud.double(forKey: "reader.size")
         size = d >= 14 ? d : 19
         theme = ud.string(forKey: "reader.theme") ?? "paper"
         font = ud.string(forKey: "reader.font") ?? "song"
+        customFont = ud.string(forKey: "reader.customFont") ?? ""
         let l = ud.double(forKey: "reader.leading")
         leading = l >= 1.4 ? l : 1.95
         let w = ud.double(forKey: "reader.width")
@@ -281,6 +286,65 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
             MainActor.assumeIsolated { self?.savePosition() }
         }
         RunLoop.main.add(t, forMode: .common)
+    }
+
+    // MARK: 自定义字体
+
+    private static let fontFilesKey = "reader.fontFiles"
+
+    /// 以前导入过的字体文件：每次启动重新登记（只在当前用户会话里生效，不会装进系统字体册）
+    static func registerSavedFonts() {
+        for path in UserDefaults.standard.stringArray(forKey: fontFilesKey) ?? [] where FileManager.default.fileExists(atPath: path) {
+            CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: path) as CFURL, .user, nil)
+        }
+    }
+
+    /// 导入过的字体文件里的字体族名
+    static func importedFamilies() -> [String] {
+        var out: [String] = []
+        for path in UserDefaults.standard.stringArray(forKey: fontFilesKey) ?? [] {
+            for f in Self.families(in: URL(fileURLWithPath: path)) where !out.contains(f) { out.append(f) }
+        }
+        return out
+    }
+
+    private static func families(in url: URL) -> [String] {
+        let list = (CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor]) ?? []
+        var out: [String] = []
+        for d in list {
+            if let f = CTFontDescriptorCopyAttribute(d, kCTFontFamilyNameAttribute) as? String, !out.contains(f) { out.append(f) }
+        }
+        return out
+    }
+
+    /// 选一个字体文件（ttf / otf / ttc）导入并马上用上
+    func importFontFile() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.font]
+        p.allowsMultipleSelection = false
+        p.message = "选一个字体文件（ttf / otf / ttc），导入后用作阅读字体"
+        guard p.runModal() == .OK, let u = p.url else { return }
+        guard let family = Self.families(in: u).first else {
+            AppModel.current?.showNotice("这个文件里没有读到字体")
+            return
+        }
+        // 拷一份放在应用目录里，原文件移走也不丢
+        let dir = LocalStore.dir.appendingPathComponent("Fonts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent(u.lastPathComponent)
+        if u.path != dest.path {
+            try? FileManager.default.removeItem(at: dest)
+            do { try FileManager.default.copyItem(at: u, to: dest) } catch {
+                AppModel.current?.showNotice("导入失败：" + error.localizedDescription)
+                return
+            }
+        }
+        CTFontManagerRegisterFontsForURL(dest as CFURL, .user, nil)
+        var files = UserDefaults.standard.stringArray(forKey: Self.fontFilesKey) ?? []
+        if !files.contains(dest.path) { files.append(dest.path); UserDefaults.standard.set(files, forKey: Self.fontFilesKey) }
+        customFont = family
+        font = "custom"
+        AppModel.current?.showNotice("已导入字体：" + family)
     }
 
     // MARK: 阅读位置：每篇读到哪里，下次打开自动滚回去
@@ -419,7 +483,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     private var settingsJSON: String {
-        let d: [String: Any] = ["size": size, "theme": theme, "font": font, "leading": leading, "width": width, "pad": pad, "indent": indent, "justify": justify, "generic": generic]
+        let d: [String: Any] = ["size": size, "theme": theme, "font": font, "family": customFont, "leading": leading, "width": width, "pad": pad, "indent": indent, "justify": justify, "generic": generic]
         let data = (try? JSONSerialization.data(withJSONObject: d)) ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self)
     }
@@ -448,6 +512,15 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
             hei: '"PingFang SC","Source Han Sans SC","Noto Sans CJK SC",sans-serif',
             kai: '"Kaiti SC","STKaiti","KaiTi",serif'
           };
+          // 自定义字体：用户选的字体族排最前，找不到的字退回宋体
+          function FF() {
+            if (R.font === 'custom' && R.family) { return '"' + String(R.family).replace(/"/g, '') + '",' + F.song; }
+            return FF();
+          }
+          function HF() {
+            if (R.font === 'custom' && R.family) { return FF(); }
+            return R.font === 'kai' ? F.kai : F.hei;
+          }
           var isAIHOT = location.hostname === 'aihot.news';
           var isCX = /(^|\.)caixin\.com$/.test(location.hostname);
           var isLWhost = /(^|\.)lifeweek\.com\.cn$/.test(location.hostname);
@@ -544,7 +617,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
           }
           function cssAI() {
             var c = T[R.theme] || T.paper, bg = c[0], fg = c[1], ac = c[2], H = 'html.sy-r ';
-            var ff = F[R.font] || F.song, A = H + '.sy-root';
+            var ff = FF(), A = H + '.sy-root';
             var txt = A + ' p,' + A + ' li,' + A + ' blockquote,' + A + ' td,' + A + ' th,' + A + ' dd,' + A + ' dt';
             return [
               H + ',html.sy-r body{background:' + bg + ' !important;color:' + fg + ' !important;min-width:0 !important;margin:0 !important;overflow-x:hidden !important}',
@@ -554,7 +627,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
               A + '{display:block !important;max-width:' + R.width + 'px !important;margin:0 auto !important;padding:40px ' + R.pad + 'px 90px !important;box-sizing:border-box;color:' + fg + ' !important}',
               A + ' *{background:none !important;box-shadow:none !important;-webkit-user-select:text !important;user-select:text !important;text-autospace:ideograph-alpha ideograph-numeric;line-break:strict;overflow-wrap:break-word}',
               A + ' *:not(a):not(code):not(pre){color:' + fg + ' !important}',
-              A + ' h1,' + A + ' h2,' + A + ' h3,' + A + ' h4{font-family:' + (R.font === 'kai' ? F.kai : F.hei) + ' !important;font-weight:700 !important;line-height:1.4 !important;margin:1.5em 0 .6em !important}',
+              A + ' h1,' + A + ' h2,' + A + ' h3,' + A + ' h4{font-family:' + HF() + ' !important;font-weight:700 !important;line-height:1.4 !important;margin:1.5em 0 .6em !important}',
               A + ' h1{font-size:' + (R.size * 1.55) + 'px !important;margin-top:0 !important}',
               A + ' h2{font-size:' + (R.size * 1.3) + 'px !important}',
               A + ' h3,' + A + ' h4{font-size:' + (R.size * 1.12) + 'px !important}',
@@ -577,7 +650,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
           // 三联官网文章页：只留 .acticle-content（标题、作者行、导语、正文）；页头 / 页脚 / 留言 / 侧边工具条都藏掉
           function cssLW() {
             var c = T[R.theme] || T.paper, bg = c[0], fg = c[1], ac = c[2], H = 'html.sy-r ';
-            var ff = F[R.font] || F.song, A = H + '.sy-root';
+            var ff = FF(), A = H + '.sy-root';
             var body = A + ' p,' + A + ' p *,' + A + ' li,' + A + ' section,' + A + ' section *,' + A + ' blockquote';
             return [
               H + ',html.sy-r body{background:' + bg + ' !important;color:' + fg + ' !important;min-width:0 !important;margin:0 !important;overflow-x:hidden !important}',
@@ -587,7 +660,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
               A + ' *{box-sizing:border-box;background:none !important;box-shadow:none !important;color:' + fg + ' !important;font-family:' + ff + ' !important;-webkit-user-select:text !important;user-select:text !important;text-autospace:ideograph-alpha ideograph-numeric;line-break:strict;overflow-wrap:break-word}',
               fluid(A),
               A + ' .header{display:block !important;height:auto !important;padding:0 !important;margin:0 0 6px !important}',
-              A + ' .header .title{font:700 ' + (R.size * 1.55) + 'px/1.4 ' + (R.font === 'kai' ? F.kai : F.hei) + ' !important;margin:0 0 10px !important;display:block !important;-webkit-line-clamp:unset !important;overflow:visible !important;height:auto !important}',
+              A + ' .header .title{font:700 ' + (R.size * 1.55) + 'px/1.4 ' + HF() + ' !important;margin:0 0 10px !important;display:block !important;-webkit-line-clamp:unset !important;overflow:visible !important;height:auto !important}',
               A + ' .header .desc{font-size:' + (R.size * 1.05) + 'px !important;line-height:1.6 !important;opacity:.8;margin:0 0 10px !important;display:block !important;-webkit-line-clamp:unset !important;overflow:visible !important;height:auto !important}',
               A + ' .header .source,' + A + ' .header .source *,' + A + ' .header .author,' + A + ' .header .author *{font-size:13px !important;line-height:1.6 !important;opacity:.62;text-indent:0 !important}',
               A + ' .daodu{font-size:' + (R.size * 0.92) + 'px !important;line-height:1.8 !important;opacity:.85;margin:16px 0 22px !important;padding:0 0 0 12px !important;border-left:3px solid ' + ac + ' !important}',
@@ -606,14 +679,14 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
             if (isAI) { return cssAI(); }
             if (isLW) { return cssLW(); }
             var c = T[R.theme] || T.paper, bg = c[0], fg = c[1], ac = c[2], H = 'html.sy-r ';
-            var ff = F[R.font] || F.song, M = H + '#Main_Content_Val';
+            var ff = FF(), M = H + '#Main_Content_Val';
             return [
               H + ',html.sy-r body{background:' + bg + ' !important;color:' + fg + ' !important;min-width:0 !important;margin:0 !important;overflow-x:hidden !important}',
               H + '.sy-hide{display:none !important}',
               H + ',html.sy-r *{-webkit-user-select:text !important;user-select:text !important}',
               H + '#the_content{display:block !important;float:none !important;width:auto !important;max-width:' + R.width + 'px !important;margin:0 auto !important;padding:40px ' + R.pad + 'px 90px !important;background:transparent !important;box-sizing:border-box}',
               H + '#the_content *{box-sizing:border-box}',
-              H + '#conTit h1{font:700 ' + (R.size * 1.55) + 'px/1.4 ' + (R.font === 'kai' ? F.kai : F.hei) + ' !important;color:' + fg + ' !important;margin:0 0 14px !important;padding:0 !important;height:auto !important;text-autospace:ideograph-alpha ideograph-numeric;line-break:strict}',
+              H + '#conTit h1{font:700 ' + (R.size * 1.55) + 'px/1.4 ' + HF() + ' !important;color:' + fg + ' !important;margin:0 0 14px !important;padding:0 !important;height:auto !important;text-autospace:ideograph-alpha ideograph-numeric;line-break:strict}',
               H + '#artInfo,' + H + '#artInfo a{font-size:13px !important;color:' + fg + ' !important;opacity:.6}',
               H + '#subhead,' + H + '.subhead{font-size:' + (R.size * 0.9) + 'px !important;line-height:1.7 !important;color:' + fg + ' !important;opacity:.78;margin:6px 0 18px !important;padding:0 0 0 12px !important;border-left:3px solid ' + ac + ' !important;background:none !important;text-autospace:ideograph-alpha ideograph-numeric}',
               H + '#the_content .content,' + H + '.textbox,' + H + '.text{width:auto !important;float:none !important;padding:0 !important;margin:0 !important;background:none !important}',
@@ -698,7 +771,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
           };
           function sumStyle() {
             var c = T[R.theme] || T.paper, fg = c[1], ac = c[2];
-            var ff = F[R.font] || F.song;
+            var ff = FF();
             var st = document.getElementById('sy-sum-style');
             if (!st) { st = document.createElement('style'); st.id = 'sy-sum-style'; document.head.appendChild(st); }
             var X = 'html .sy-ai.sy-ai.sy-ai', C = X + ' .sy-ai-c';

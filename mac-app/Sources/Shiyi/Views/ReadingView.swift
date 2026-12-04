@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum ReadingSource: String, CaseIterable {
@@ -557,8 +558,10 @@ struct ReadingView: View {
                 Text("宋体").tag("song")
                 Text("黑体").tag("hei")
                 Text("楷体").tag("kai")
+                Text("自定义").tag("custom")
             }
             .pickerStyle(.segmented).labelsHidden()
+            if reader.font == "custom" { customFontRow }
             slider("字号", value: $reader.size, range: 14 ... 30, step: 1, text: "\(Int(reader.size))")
             slider("行距", value: $reader.leading, range: 1.5 ... 2.5, step: 0.05, text: String(format: "%.2f", reader.leading))
             slider("栏宽", value: $reader.width, range: 520 ... 1200, step: 20, text: "\(Int(reader.width))")
@@ -572,6 +575,36 @@ struct ReadingView: View {
             }
         }
         .padding(16).frame(width: 290)
+    }
+
+    /// 自定义字体：从已导入的和系统里装的字体里选，或者导入一个字体文件
+    private var customFontRow: some View {
+        let imported = ReaderController.importedFamilies()
+        return Menu {
+            Button("导入字体文件…") { reader.importFontFile() }
+            if !imported.isEmpty {
+                Divider()
+                ForEach(imported, id: \.self) { f in
+                    Button { reader.customFont = f } label: { Text((reader.customFont == f ? "✓ " : "") + f) }
+                }
+            }
+            Divider()
+            ForEach(NSFontManager.shared.availableFontFamilies.filter { !imported.contains($0) && !$0.hasPrefix(".") }, id: \.self) { f in
+                Button { reader.customFont = f } label: { Text((reader.customFont == f ? "✓ " : "") + f) }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "textformat")
+                Text(reader.customFont.isEmpty ? "选择字体" : reader.customFont).lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .help("选一个系统里已安装的字体，或导入字体文件（ttf / otf / ttc）")
     }
 
     private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double, text: String) -> some View {
