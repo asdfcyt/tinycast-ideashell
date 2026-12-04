@@ -515,7 +515,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
           // 自定义字体：用户选的字体族排最前，找不到的字退回宋体
           function FF() {
             if (R.font === 'custom' && R.family) { return '"' + String(R.family).replace(/"/g, '') + '",' + F.song; }
-            return FF();
+            return F[R.font] || F.song;
           }
           function HF() {
             if (R.font === 'custom' && R.family) { return FF(); }
