@@ -126,6 +126,10 @@ struct InsightsView: View {
         let stale = staleTasks()
         section("该消除的") { eliminateCard(stale, rate: rate) }
 
+        section(scope == 0 ? "全部时间的阅读" : "最近 \(days) 天的阅读") {
+            readingCard(days: days, prev: scope != 0)
+        }
+
         if r.totalNotes + r.totalDone > 0 {
             section("记录节奏（最近 \(r.days) 天）") { rhythmCard(r) }
         }
@@ -733,6 +737,126 @@ struct InsightsView: View {
                         Image(systemName: "lightbulb.fill").foregroundStyle(.yellow)
                         Text("按你的\(rate != nil ? "有效" : "在岗")时薪 \(TimePrice.money(rate ?? p.realHourly))/小时：一件事如果花钱外包、或用工具自动化的成本低于这个数，就别自己做；做不做都行的，直接消除。给任务设更短的期限——任务会膨胀到占满你给它的时间（帕金森定律）。")
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 阅读
+
+    private func readingCard(days: Int, prev: Bool) -> some View {
+        let s = ReadingLog.shared.stats(days: days)
+        let p: ReadingStats? = prev ? ReadingLog.shared.stats(days: days, ending: Day.add(Day.today(), days: -days)) : nil
+        let color = DayMix.readingColor
+        let step = s.days <= 8 ? 1 : Int((Double(s.days) / 6).rounded(.up))
+        let maxHour = max(s.hours.max() ?? 1, 1)
+        let peak = s.hours.enumerated().max { $0.element < $1.element }
+        let totalSec = max(s.totalSeconds, 1)
+        func cmp(_ cur: Int, _ old: Int?) -> (String, Bool)? {
+            guard let old, old > 0 else { return nil }
+            let d = Int(((Double(cur) / Double(old) - 1) * 100).rounded())
+            return d == 0 ? ("与上期持平", true) : (d > 0 ? "比上期多 \(d)%" : "比上期少 \(-d)%", d > 0)
+        }
+        let diff = cmp(s.totalSeconds, p?.totalSeconds)
+        return InsightCard {
+            VStack(alignment: .leading, spacing: 14) {
+                cardHeader("阅读时长", icon: "book.fill", tint: color, trailing: "只算真正在读的时间（切走 / 闲置 / 锁屏不算）")
+                if s.totalSeconds < 60 {
+                    Text("这段时间还没有阅读记录。在「信息」里打开文章，标题栏的计时器会自动记下读了多久，这里就会开始统计。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(alignment: .top, spacing: 16) {
+                        metric("阅读时长", value: fmtMin(s.totalMinutes), note: diff?.0 ?? "日均 \(fmtMin(s.totalMinutes / max(s.days, 1)))",
+                               tint: diff.map { $0.1 ? .green : .orange } ?? color)
+                        Divider().frame(height: 62)
+                        metric("读过文章", value: "\(s.articleCount)", unit: "篇", note: "平均每篇 \(fmtMin(s.totalMinutes / max(s.articleCount, 1)))")
+                        Divider().frame(height: 62)
+                        metric("有阅读的天数", value: "\(s.activeDays)", unit: "/ \(s.days) 天", note: "每天至少读 1 分钟")
+                        Divider().frame(height: 62)
+                        metric("连续阅读", value: "\(s.streak)", unit: "天", note: s.longestStreak > 0 ? "最长 \(s.longestStreak) 天" : nil, tint: s.streak > 0 ? .orange : .primary)
+                    }
+
+                    Chart {
+                        ForEach(s.daily) { d in
+                            BarMark(x: .value("日期", Day.parse(d.day) ?? Date(), unit: .day), y: .value("分钟", d.seconds / 60))
+                                .foregroundStyle(color.gradient)
+                        }
+                    }
+                    .chartXAxis { dayAxis(step: step) }
+                    .chartYAxis {
+                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { v in
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Color.primary.opacity(0.1))
+                            AxisValueLabel {
+                                if let m = v.as(Int.self) { Text(m >= 60 ? "\(m / 60)h" : "\(m)m").font(.caption2) }
+                            }
+                        }
+                    }
+                    .frame(height: 130)
+
+                    HStack(alignment: .top, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("来源分布").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(Array(s.sources.prefix(5))) { src in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(src.name).font(.callout).lineLimit(1)
+                                        Spacer(minLength: 6)
+                                        Text(fmtMin(src.seconds / 60)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                        Text("\(Int((Double(src.seconds) / Double(totalSec) * 100).rounded()))%")
+                                            .font(.caption).foregroundStyle(.tertiary).monospacedDigit().frame(width: 34, alignment: .trailing)
+                                    }
+                                    GeometryReader { g in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(Color.primary.opacity(0.07))
+                                            Capsule().fill(color).frame(width: max(5, g.size.width * CGFloat(src.seconds) / CGFloat(s.sources.first?.seconds ?? 1)))
+                                        }
+                                    }
+                                    .frame(height: 5)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("常读时段").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(peak.map { "\($0.offset)–\($0.offset + 1) 点" } ?? "–")
+                                .font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit()
+                            HStack(alignment: .bottom, spacing: 2) {
+                                ForEach(0 ..< 24, id: \.self) { h in
+                                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                        .fill(h == peak?.offset ? color : Color.primary.opacity(0.16))
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: max(2, 30 * CGFloat(s.hours[h]) / CGFloat(maxHour)))
+                                }
+                            }
+                            .frame(height: 30, alignment: .bottom)
+                            Text("0 点 → 23 点").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if !s.top.isEmpty {
+                        Divider()
+                        Text("读得最久的文章").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(s.top.prefix(5))) { a in
+                                Button { if !a.link.isEmpty { model.openArticle(a.link) } } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "book").font(.system(size: 11)).foregroundStyle(color)
+                                        Text(a.title.isEmpty ? (a.source.isEmpty ? "未命名文章" : a.source) : a.title).font(.callout).lineLimit(1)
+                                        if !a.source.isEmpty {
+                                            Text(a.source).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Text(fmtMin(max(a.seconds / 60, 1))).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                    }
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
             }

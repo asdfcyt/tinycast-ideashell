@@ -286,6 +286,8 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
             MainActor.assumeIsolated { self?.savePosition() }
         }
         RunLoop.main.add(t, forMode: .common)
+        // 用的是导入字体：启动时就在后台读好，打开文章不用等
+        if font == "custom" { embedCustomFont() }
     }
 
     // MARK: 自定义字体
@@ -309,34 +311,59 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     /// 导入的字体文件里哪个含有这个字体族（系统自带的字体族返回 nil）
+    private static var familyFiles: [String: URL] = [:]
+
     private static func importedFile(for family: String) -> URL? {
+        // 解析字体文件要读盘，结果记下来，调字号 / 行距时不用每次重读
+        if let u = familyFiles[family], FileManager.default.fileExists(atPath: u.path) { return u }
         for path in UserDefaults.standard.stringArray(forKey: fontFilesKey) ?? [] {
             let u = URL(fileURLWithPath: path)
-            if families(in: u).contains(family) { return u }
+            if families(in: u).contains(family) { familyFiles[family] = u; return u }
         }
         return nil
     }
 
-    /// 网页进程看不到我们登记的字体：导入的字体文件直接以 @font-face（data 地址）塞进当前页面
-    private var embedded: (path: String, b64: String)?
+    /// 网页进程看不到我们登记的字体：导入的字体文件以 @font-face（data 地址）塞进当前页面。
+    /// 大字体（中文字体动辄几十 MB）的体积处理：
+    /// · 读盘 + 转 base64 放到后台线程，只做一次并缓存，界面不卡
+    /// · 每个页面只塞一次（换文章 / 重新加载才再塞），调字号、行距、主题都不重复传
+    private var embedCache: (path: String, b64: String)?
+    private var embedLoading: String?
+    /// 当前页面里已经塞进去的字体（字体族 + 文件）；页面一提交新内容就清空
+    private var injectedFace: String?
 
     func embedCustomFont() {
-        let remove = "var o=document.getElementById('sy-custom-face');if(o){o.remove();}"
         guard font == "custom", !customFont.isEmpty, let u = Self.importedFile(for: customFont) else {
-            webView.evaluateJavaScript("(function(){" + remove + "})()", completionHandler: nil)
+            if injectedFace != nil {
+                injectedFace = nil
+                webView.evaluateJavaScript("(function(){var o=document.getElementById('sy-custom-face');if(o){o.remove();}})()", completionHandler: nil)
+            }
             return
         }
-        if embedded?.path != u.path {
-            guard let data = FileManager.default.contents(atPath: u.path) else { return }
-            embedded = (u.path, data.base64EncodedString())
-        }
-        guard let b64 = embedded?.b64 else { return }
-        let mime = u.pathExtension.lowercased() == "otf" ? "font/otf" : "font/ttf"
         let fam = customFont.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "'", with: "")
-        let key = fam + "|" + String(b64.count)
-        let js = "(function(){var s=document.getElementById('sy-custom-face');if(s&&s.dataset.k==='\(key)'){return;}"
+        let key = fam + "|" + u.path
+        if injectedFace == key { return }
+        guard let cache = embedCache, cache.path == u.path else {
+            guard embedLoading != u.path else { return }
+            embedLoading = u.path
+            let path = u.path
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let b64 = (try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe))?.base64EncodedString()
+                await MainActor.run {
+                    guard let self else { return }
+                    self.embedLoading = nil
+                    guard let b64 else { return }
+                    self.embedCache = (path, b64)
+                    self.embedCustomFont()
+                }
+            }
+            return
+        }
+        injectedFace = key
+        let mime = u.pathExtension.lowercased() == "otf" ? "font/otf" : "font/ttf"
+        let js = "(function(){var s=document.getElementById('sy-custom-face');"
             + "if(!s){s=document.createElement('style');s.id='sy-custom-face';(document.head||document.documentElement).appendChild(s);}"
-            + "s.dataset.k='\(key)';s.textContent='@font-face{font-family:\"\(fam)\";src:url(data:\(mime);base64,\(b64));font-display:swap}';})()"
+            + "s.textContent='@font-face{font-family:\"\(fam)\";src:url(data:\(mime);base64,\(cache.b64));font-display:swap}';})()"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -372,6 +399,9 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
             }
         }
         CTFontManagerRegisterFontsForURL(dest as CFURL, .user, nil)
+        Self.familyFiles = [:]
+        embedCache = nil
+        injectedFace = nil
         var files = UserDefaults.standard.stringArray(forKey: Self.fontFilesKey) ?? []
         if !files.contains(dest.path) { files.append(dest.path); UserDefaults.standard.set(files, forKey: Self.fontFilesKey) }
         customFont = family
@@ -1168,6 +1198,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        injectedFace = nil
         if pendingRoot, let item = webView.backForwardList.currentItem {
             root = item
             pendingRoot = false

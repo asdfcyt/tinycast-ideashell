@@ -35,6 +35,27 @@ struct ReadingCluster: Identifiable {
     var spanMinutes: Int { max(Int((end.timeIntervalSince(start) / 60).rounded(.up)), 1) }
 }
 
+/// 洞察页的阅读统计
+struct ReadingStats {
+    struct DayRow: Identifiable { let day: String; let seconds: Int; var id: String { day } }
+    struct Source: Identifiable { let name: String; let seconds: Int; var id: String { name } }
+    struct Top: Identifiable { var title: String; var link: String; var source: String; var seconds: Int; var id: String { link.isEmpty ? title : link } }
+
+    let days: Int
+    let totalSeconds: Int
+    let articleCount: Int
+    let activeDays: Int
+    let streak: Int
+    let longestStreak: Int
+    let daily: [DayRow]
+    let sources: [Source]
+    /// 每个钟点开始的阅读累计秒数
+    let hours: [Int]
+    let top: [Top]
+
+    var totalMinutes: Int { totalSeconds / 60 }
+}
+
 /// 每秒一次的时钟：只有标题栏上的计时器订阅它，不让整个阅读页每秒重画
 @MainActor
 final class ReadingClock: ObservableObject {
@@ -61,6 +82,10 @@ final class ReadingLog: ObservableObject {
     private var appActive = true
     private var manualPause = false
     private var idle = false
+    /// 锁屏 / 休眠 / 屏保
+    private var away = false
+    /// 窗口被遮住 / 最小化 / 应用被隐藏
+    private var covered = false
     private var timer: Timer?
     private var lastCounted: Date?
     private var sinceSave = 0
@@ -88,6 +113,25 @@ final class ReadingLog: ObservableObject {
         nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.finish() }
         }
+        // 锁屏 / 合盖休眠 / 屏保 / 切到别的用户：人不在电脑前，计时暂停
+        let ws = NSWorkspace.shared.notificationCenter
+        let away: [NSNotification.Name] = [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification]
+        let back: [NSNotification.Name] = [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification]
+        for n in away { ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.setAway(true) } } }
+        for n in back { ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.setAway(false) } } }
+        let dc = DistributedNotificationCenter.default()
+        for n in ["com.apple.screenIsLocked", "com.apple.screensaver.didstart"] {
+            dc.addObserver(forName: NSNotification.Name(n), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.setAway(true) } }
+        }
+        for n in ["com.apple.screenIsUnlocked", "com.apple.screensaver.didstop"] {
+            dc.addObserver(forName: NSNotification.Name(n), object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.setAway(false) } }
+        }
+    }
+
+    private func setAway(_ on: Bool) {
+        away = on
+        if on { commit() }
+        refreshState()
     }
 
     // MARK: 控制
@@ -197,9 +241,68 @@ final class ReadingLog: ObservableObject {
 
     var isOpen: Bool { current != nil }
 
+    /// 洞察页用：最近 days 天（到 ending 为止，默认今天）的阅读统计
+    func stats(days: Int, ending: String? = nil) -> ReadingStats {
+        let end = ending ?? Day.today()
+        let span = max(days, 1)
+        let first = Day.add(end, days: -(span - 1))
+        var all = entries
+        if let c = current {
+            if let i = all.firstIndex(where: { $0.id == c.id }) { all[i] = c } else { all.append(c) }
+        }
+        let list = all.filter { $0.seconds >= Self.minSeconds && $0.day >= first && $0.day <= end }
+
+        var bySec: [String: Int] = [:]
+        var bySource: [String: Int] = [:]
+        var byArticle: [String: ReadingStats.Top] = [:]
+        var hours = [Int](repeating: 0, count: 24)
+        for e in list {
+            bySec[e.day, default: 0] += e.seconds
+            bySource[e.source.isEmpty ? "其他" : e.source, default: 0] += e.seconds
+            hours[Day.cal.component(.hour, from: e.startDate)] += e.seconds
+            let k = e.link.isEmpty ? e.title : e.link
+            var t = byArticle[k] ?? ReadingStats.Top(title: e.title, link: e.link, source: e.source, seconds: 0)
+            t.seconds += e.seconds
+            if t.title.isEmpty { t.title = e.title }
+            byArticle[k] = t
+        }
+        let daily = (0 ..< span).map { i -> ReadingStats.DayRow in
+            let d = Day.add(first, days: i)
+            return ReadingStats.DayRow(day: d, seconds: bySec[d] ?? 0)
+        }
+
+        // 连续阅读天数：从今天往前数（今天还没读就从昨天数起），每天至少读 1 分钟
+        var streak = 0
+        var longest = 0
+        var run = 0
+        let doneDays = Set(all.filter { $0.seconds >= Self.minSeconds }.reduce(into: [String: Int]()) { $0[$1.day, default: 0] += $1.seconds }.filter { $0.value >= 60 }.keys)
+        if let firstDay = doneDays.min() {
+            let n = Day.diff(firstDay, Day.today())
+            for i in 0 ... max(n, 0) {
+                if doneDays.contains(Day.add(firstDay, days: i)) { run += 1; longest = max(longest, run) } else { run = 0 }
+            }
+        }
+        var d = Day.today()
+        if !doneDays.contains(d) { d = Day.add(d, days: -1) }
+        while doneDays.contains(d) { streak += 1; d = Day.add(d, days: -1) }
+
+        return ReadingStats(
+            days: span,
+            totalSeconds: list.reduce(0) { $0 + $1.seconds },
+            articleCount: byArticle.count,
+            activeDays: daily.filter { $0.seconds >= 60 }.count,
+            streak: streak,
+            longestStreak: longest,
+            daily: daily,
+            sources: bySource.map { ReadingStats.Source(name: $0.key, seconds: $0.value) }.sorted { $0.seconds > $1.seconds },
+            hours: hours,
+            top: byArticle.values.sorted { $0.seconds > $1.seconds }
+        )
+    }
+
     // MARK: 计时
 
-    private var shouldCount: Bool { current != nil && visible && appActive && !manualPause && !idle }
+    private var shouldCount: Bool { current != nil && visible && appActive && !manualPause && !idle && !away && !covered }
 
     private func refreshState() {
         let s: State = current == nil ? .idle : (shouldCount ? .reading : .paused)
@@ -219,7 +322,11 @@ final class ReadingLog: ObservableObject {
         guard current != nil else { return }
         let before = idle
         idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > Self.idleLimit
-        if idle != before { refreshState() }
+        let hidden = !NSApp.occlusionState.contains(.visible)
+        let hiddenChanged = hidden != covered
+        covered = hidden
+        if hiddenChanged && hidden { commit() }
+        if hiddenChanged || idle != before { refreshState() }
         guard shouldCount else { return }
         let now = Date()
         // 停了很久再回来：上一段结账，这篇文章另起一段（时间条落在真正读的时刻）
