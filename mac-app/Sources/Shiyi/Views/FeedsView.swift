@@ -135,6 +135,7 @@ struct FeedsSidebar: View {
                     }
                 }
                 Spacer(minLength: 0)
+                ReadRing(key: it.link).padding(.top, 3)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8).padding(.vertical, 7)

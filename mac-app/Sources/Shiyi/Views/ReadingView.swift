@@ -235,9 +235,12 @@ struct ReadingView: View {
             selected = "lw\(a.id)"
             openWeb(a.url, title: a.title, source: "三联周刊")
         } label: {
-            Text(a.title).font(.system(size: 13.5, weight: .medium)).lineLimit(2)
-                .foregroundStyle(done && !on ? Color.secondary : Color.primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .top, spacing: 6) {
+                Text(a.title).font(.system(size: 13.5, weight: .medium)).lineLimit(2)
+                    .foregroundStyle(done && !on ? Color.secondary : Color.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ReadRing(key: a.url.absoluteString).padding(.top, 3)
+            }
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(on ? Brand.orange.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(Rectangle())
@@ -395,14 +398,17 @@ struct ReadingView: View {
         let on = selected == a.id
         let done = store.isRead(a)
         return Button { open(a) } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(a.title).font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(done && !on ? Color.secondary : Color.primary).lineLimit(2)
-                if !a.summary.isEmpty {
-                    Text(a.summary).font(.caption).foregroundStyle(.tertiary).lineLimit(2)
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(a.title).font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(done && !on ? Color.secondary : Color.primary).lineLimit(2)
+                    if !a.summary.isEmpty {
+                        Text(a.summary).font(.caption).foregroundStyle(.tertiary).lineLimit(2)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                ReadRing(key: a.url.absoluteString).padding(.top, 3)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(on ? Brand.orange.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())

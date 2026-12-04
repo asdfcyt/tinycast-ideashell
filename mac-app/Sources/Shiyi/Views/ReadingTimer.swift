@@ -54,3 +54,22 @@ struct ReadingTimerPill: View {
 
     static func spoken(_ s: Int) -> String { s < 60 ? "不到 1 分钟" : DayMix.focusText(s / 60) }
 }
+
+/// 目录里读到一半的文章：小进度环（读完或还没开始读的不显示）
+struct ReadRing: View {
+    @ObservedObject private var positions = ReaderPositions.shared
+    let key: String
+
+    var body: some View {
+        if let r = positions.ratio(for: key) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.14), lineWidth: 2)
+                Circle().trim(from: 0, to: CGFloat(r))
+                    .stroke(Brand.orange, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 13, height: 13)
+            .help("读到 \(Int((r * 100).rounded()))%")
+        }
+    }
+}

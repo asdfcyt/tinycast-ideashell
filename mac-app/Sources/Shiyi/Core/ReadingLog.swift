@@ -224,7 +224,7 @@ final class ReadingLog: ObservableObject {
 
 /// 每篇文章读到哪里（滚动位置占全文的比例）：下次再打开同一篇，自动滚回去
 @MainActor
-final class ReaderPositions {
+final class ReaderPositions: ObservableObject {
     static let shared = ReaderPositions()
 
     private struct Store: Codable {
@@ -246,10 +246,12 @@ final class ReaderPositions {
     func set(_ ratio: Double, for key: String) {
         if ratio < 0.02 || ratio > 0.97 {
             guard store.map[key] != nil else { return }
+            objectWillChange.send()
             store.map[key] = nil
             store.order.removeAll { $0 == key }
         } else {
             if let old = store.map[key], abs(old - ratio) < 0.005 { return }
+            objectWillChange.send()
             if store.map[key] == nil { store.order.append(key) }
             store.map[key] = ratio
             while store.order.count > Self.cap { store.map[store.order.removeFirst()] = nil }
