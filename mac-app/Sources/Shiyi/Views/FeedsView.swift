@@ -8,6 +8,9 @@ struct FeedsSidebar: View {
     @Binding var showAdd: Bool
     /// 固定看某个范围（星标收藏页用）：没有顶部的范围菜单，也不显示订阅管理
     var scope: FeedSel? = nil
+    /// 收藏页的两个分页：0 星标文章 / 1 划线笔记
+    @AppStorage("starred.tab") private var tab = 0
+    @ObservedObject private var hl = HighlightStore.shared
 
     private var sel: FeedSel { scope ?? store.selection }
 
@@ -15,7 +18,9 @@ struct FeedsSidebar: View {
         VStack(spacing: 0) {
             header
                 .padding(.horizontal, 14).padding(.vertical, 12)
-            if scope == nil && store.listedSources.isEmpty {
+            if scope == .starred && tab == 1 {
+                HighlightsList()
+            } else if scope == nil && store.listedSources.isEmpty {
                 empty
             } else {
                 let list = store.visible(sel)
@@ -55,12 +60,13 @@ struct FeedsSidebar: View {
     private var header: some View {
         HStack(spacing: 8) {
             if let scope {
-                // 星标收藏页：只有标题和数量
-                HStack(spacing: 6) {
-                    Image(systemName: "star.fill").font(.system(size: 12)).foregroundStyle(.yellow)
-                    Text(store.title(of: scope)).font(.system(size: 14, weight: .bold))
-                    Text("\(store.unread(scope))").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                // 收藏页：星标文章 / 划线笔记 两个分页
+                let hlCount = hl.articles.values.reduce(0) { $0 + $1.items.count }
+                Picker("", selection: $tab) {
+                    Text("星标 \(store.unread(scope))").tag(0)
+                    Text("划线 \(hlCount)").tag(1)
                 }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
             } else {
             Menu {
                 Button { store.selection = .unread } label: { Text(mark(.unread) + "全部未读　\(store.unread(.unread))") }

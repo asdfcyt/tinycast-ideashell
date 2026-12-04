@@ -144,3 +144,103 @@ struct HighlightsButton: View {
         .frame(width: 340)
     }
 }
+
+
+/// 收藏页的「划线」分页：所有文章的划线和批注，按最近划线的文章排；点一篇回到原文（划线会自动标出来）
+struct HighlightsList: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject private var store = HighlightStore.shared
+    @State private var query = ""
+
+    private struct Row: Identifiable {
+        let key: String
+        let article: HighlightedArticle
+        let latest: Date
+        var id: String { key }
+    }
+
+    private var rows: [Row] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return store.articles.compactMap { key, a -> Row? in
+            guard !a.items.isEmpty else { return nil }
+            if !q.isEmpty {
+                let hit = a.title.lowercased().contains(q) || a.items.contains { $0.text.lowercased().contains(q) || $0.note.lowercased().contains(q) }
+                if !hit { return nil }
+            }
+            return Row(key: key, article: a, latest: a.items.map(\.created).max() ?? .distantPast)
+        }
+        .sorted { $0.latest > $1.latest }
+    }
+
+    var body: some View {
+        let list = rows
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.tertiary)
+                TextField("搜索划线、批注、标题", text: $query).textFieldStyle(.plain).font(.system(size: 12.5))
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)) }
+                        .buttonStyle(.plain).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.horizontal, 12).padding(.bottom, 6)
+
+            if list.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "highlighter").font(.system(size: 28)).foregroundStyle(.tertiary)
+                    Text(query.isEmpty ? "还没有划线" : "没有匹配的划线").font(.callout).foregroundStyle(.secondary)
+                    if query.isEmpty {
+                        Text("读文章时选中文字，点浮条上的「划线」或「批注」，就会收在这里。")
+                            .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center).padding(.horizontal, 24)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(list.prefix(200)) { row($0) }
+                    }
+                    .padding(.horizontal, 4).padding(.bottom, 8)
+                }
+            }
+        }
+    }
+
+    private func row(_ r: Row) -> some View {
+        let a = r.article
+        let title = a.title.isEmpty ? (URL(string: a.link)?.host ?? "原文") : a.title
+        return Button { model.openArticle(a.link) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.system(size: 13.5, weight: .semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                ForEach(a.items.prefix(2)) { h in
+                    HStack(alignment: .top, spacing: 7) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(Color.yellow).frame(width: 3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(h.text).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                            if !h.note.isEmpty {
+                                Text(h.note).font(.system(size: 12)).foregroundStyle(Brand.orange).lineLimit(2).multilineTextAlignment(.leading)
+                            }
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("共 \(a.items.count) 处 · " + FeedFormat.relative(r.latest)).font(.caption).foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("复制为 Markdown") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(store.markdown(key: r.key), forType: .string)
+                AppModel.current?.showNotice("已复制这篇的划线和批注")
+            }
+            Button("存成便签") { StickyController.shared.create(text: store.markdown(key: r.key)) }
+            if let u = URL(string: a.link) { Button("在浏览器中打开") { NSWorkspace.shared.open(u) } }
+        }
+    }
+}

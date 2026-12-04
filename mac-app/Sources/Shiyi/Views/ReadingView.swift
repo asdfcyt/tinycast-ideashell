@@ -10,7 +10,7 @@ enum ReadingSource: String, CaseIterable {
         case .lifeweek: "三联周刊"
         case .feeds: "订阅"
         case .today: "今日信息"
-        case .starred: "星标收藏"
+        case .starred: "收藏与划线"
         }
     }
     var icon: String {

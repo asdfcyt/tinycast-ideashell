@@ -51,7 +51,7 @@ struct RootView: View {
                             Button { readerSource = ReadingSource.starred.rawValue } label: {
                                 Image(systemName: on ? "star.fill" : "star").foregroundStyle(on ? Color.yellow : Color.primary)
                             }
-                            .help("星标收藏：加过星标的文章都在这里")
+                            .help("收藏与划线：加过星标的文章、划线和批注都在这里")
                         }
                     }
                     // 刷新放在右边；搜索框由页面自己的 .searchable 放在最右边
