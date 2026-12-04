@@ -129,6 +129,31 @@ struct SjzApi {
         return ov
     }
 
+    /// 已完成的任务（日历和右侧时间线里显示成划掉的已完成待办）：只要最近半年完成的，最多 300 条
+    func completedTasks(project: String, title: String) async throws -> [DidaTask] {
+        let r = try await call("list_tasks", ["project": project, "status": "completed"])
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        let floor = Date().addingTimeInterval(-180 * 86400)
+        var out: [DidaTask] = []
+        for x in (r["tasks"] as? [JSON]) ?? [] {
+            guard let id = x["id"] as? String else { continue }
+            let at = (x["completedAt"] as? String).flatMap { iso.date(from: $0) ?? plain.date(from: $0) }
+            if let at, at < floor { continue }
+            let lite = SjzTaskLite(id: id, project: project, projectTitle: title, subject: (x["subject"] as? String) ?? "",
+                                   dueDate: (x["dueDate"] as? String) ?? "", priority: (x["priority"] as? String) ?? "medium",
+                                   detail: (x["description"] as? String) ?? "",
+                                   startDate: (x["startDate"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                                   phase: (x["phase"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+            var t = SjzTasks.make(lite)
+            t.done = true
+            t.completedAt = at.map { Int64($0.timeIntervalSince1970 * 1000) }
+            out.append(t)
+        }
+        return Array(out.sorted { ($0.completedAt ?? 0) > ($1.completedAt ?? 0) }.prefix(300))
+    }
+
     /// 改结审任务（status / dueDate / priority / subject / description）
     func updateTask(project: String, id: String, fields: JSON) async throws {
         var a = fields

@@ -130,7 +130,15 @@ struct CalendarView: View {
                 await model.loadGridDaily()
             }
             .task { await model.loadHolidays() }
-            .task(id: model.hasSjz) { await model.loadSjzCalendar() }
+            .task(id: model.hasSjz) {
+                // 刚启动 / 网络刚恢复时可能读不到，空着就隔几秒再试，最多 5 次
+                for i in 0..<5 {
+                    await model.loadSjzCalendar(force: i > 0)
+                    if !model.hasSjz || !model.sjzCalItems.isEmpty { break }
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    if Task.isCancelled { break }
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .sjzCapturesChanged)) { _ in
                 Task { await model.loadSjzCalendar(force: true) }
             }
@@ -307,7 +315,7 @@ struct CalendarView: View {
         VStack(alignment: .leading, spacing: 2) {
             HeaderRow(spacing: 10) {
                 HStack(spacing: 10) {
-                    Text(monthTitle).font(.system(size: 26, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(model.calendarMode == .week ? weekOfYearText(model.calendarDay) : monthTitle).font(.system(size: 26, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
                     if model.calendarLoading { ProgressView().controlSize(.small) }
                 }
                 // 周 / 月视图：小结条在标题右边（点一下跳到洞察，范围 7 / 30 天）。标题保持原样；放不下时小结条先压缩，再整条收起
@@ -337,6 +345,18 @@ struct CalendarView: View {
                 }
             }
         }
+    }
+
+    /// 「第 49 周 / 共 53 周」：按 ISO 周历（周一起，含 1 月 4 日的那周是第 1 周），和日历的周一起始一致
+    private func weekOfYearText(_ day: String) -> String {
+        guard let d = Day.parse(day) else { return "" }
+        var iso = Calendar(identifier: .iso8601)
+        iso.timeZone = Day.cal.timeZone
+        let n = iso.component(.weekOfYear, from: d)
+        let y = iso.component(.yearForWeekOfYear, from: d)
+        // 12 月 28 日一定在这个 ISO 年的最后一周
+        let total = Day.parse("\(y)-12-28").map { iso.component(.weekOfYear, from: $0) } ?? 52
+        return "第 \(n) 周 / 共 \(total) 周"
     }
 
     private func fullWeekday(_ day: String) -> String {
@@ -764,7 +784,7 @@ private struct DayCell: View, Equatable {
 
     private func notesChip(_ n: Int) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: "triangle.fill").font(.system(size: 7))
+            Image(systemName: "triangle.fill").font(.system(size: 7)).foregroundStyle(Color.primary)
             Text("\(n) 条笔记").font(.system(size: 11))
         }
         .foregroundStyle(.secondary)

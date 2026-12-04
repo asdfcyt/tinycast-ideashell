@@ -126,7 +126,7 @@ struct AuditProjectCard: View {
         var out: [Row] = items.map { it in
             let d = it.sentDate
             let isData = it.kind == "data_request"
-            let due = isData ? Day.parse(it.dueAt) : d.flatMap { cal.date(byAdding: .day, value: replyDays, to: cal.startOfDay(for: $0)) }
+            let due = (isData || !it.dueAt.isEmpty) ? Day.parse(it.dueAt) : d.flatMap { cal.date(byAdding: .day, value: replyDays, to: cal.startOfDay(for: $0)) }
             return Row(id: "note:" + it.path, isList: isData,
                        title: [it.no, it.unit.isEmpty ? it.title : it.unit].filter { !$0.isEmpty }.joined(separator: " "),
                        matter: it.matter.isEmpty ? (it.unit.isEmpty ? "" : it.title) : it.matter,

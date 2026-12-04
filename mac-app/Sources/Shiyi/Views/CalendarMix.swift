@@ -32,7 +32,8 @@ struct DayMix: Equatable {
 
     static let dailyColor = Brand.orange
     static let taskColor = Color(red: 0.30, green: 0.34, blue: 0.40)
-    static let noteColor = Color(red: 0.60, green: 0.56, blue: 0.50)
+    /// 笔记：和右侧时间线里的黑色三角一致（深色模式下自动变白）
+    static let noteColor = Color.primary.opacity(0.85)
     static let sjzWorkColor = Color(red: 0.40, green: 0.42, blue: 0.86)
     static let focusColor = Color(red: 0.90, green: 0.36, blue: 0.36)
 
@@ -190,18 +191,30 @@ struct WrapLayout: Layout {
 struct DayMixStrip: View {
     let parts: [DayMix.Part]
 
-    var body: some View {
-        WrapLayout(spacing: 12, lineSpacing: 6) {
-            ForEach(parts) { p in
-                HStack(spacing: 5) {
-                    Capsule().fill(p.color.opacity(0.9)).frame(width: 4, height: 13)
-                    Text(p.name).font(.system(size: 12)).foregroundStyle(.secondary)
-                    Text(p.short).font(.system(size: 12, weight: .bold)).monospacedDigit()
-                }
-                .fixedSize()
-            }
+    /// 名字多于两个字时缩成两个字（「线索编辑」→「编辑」），一行放得下更多；完整名字放在悬停提示里
+    private func shortName(_ n: String) -> String {
+        if n.count <= 2 { return n }
+        if n.hasSuffix("编辑") { return "编辑" }
+        return String(n.prefix(2))
+    }
+
+    private func item(_ p: DayMix.Part, compact: Bool) -> some View {
+        HStack(spacing: compact ? 3 : 4) {
+            Capsule().fill(p.color.opacity(0.9)).frame(width: 3, height: 11)
+            Text(compact ? shortName(p.name) : p.name).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(p.short).font(.system(size: 11, weight: .bold)).monospacedDigit()
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
+        .fixedSize()
+        .help(p.name + " " + p.short)
+    }
+
+    var body: some View {
+        // 能一行放下就一行；放不下换成简称，行距收紧
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { ForEach(parts) { item($0, compact: false) } }
+            WrapLayout(spacing: 8, lineSpacing: 3) { ForEach(parts) { item($0, compact: true) } }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

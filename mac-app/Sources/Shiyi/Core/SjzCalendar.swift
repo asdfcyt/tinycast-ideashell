@@ -113,11 +113,13 @@ extension AppModel {
         for p in projects {
             let title = p.title.isEmpty ? p.name : p.title
             do {
-                let clues = try await sjz.captures(project: p.name, kind: "clue", limit: 300)
-                let ideas = try await sjz.captures(project: p.name, kind: "idea", limit: 300)
-                let outs = try await sjz.outstanding(project: p.name)
-                let sums = try await sjz.summaries(project: p.name, limit: 60)
-                let docs = try await sjz.documents(project: p.name, perType: 20)
+                // 五类内容并行读取，比逐个等快得多；任何一类失败，该项目整体沿用旧内容
+                async let cluesT = sjz.captures(project: p.name, kind: "clue", limit: 300)
+                async let ideasT = sjz.captures(project: p.name, kind: "idea", limit: 300)
+                async let outsT = sjz.outstanding(project: p.name)
+                async let sumsT = sjz.summaries(project: p.name, limit: 60)
+                async let docsT = sjz.documents(project: p.name, perType: 20)
+                let (clues, ideas, outs, sums, docs) = try await (cluesT, ideasT, outsT, sumsT, docsT)
                 for c in clues where c.parentId.isEmpty { fresh += Self.calItems(capture: c, project: p.name, title: title) }
                 for c in ideas where c.parentId.isEmpty { fresh += Self.calItems(capture: c, project: p.name, title: title) }
                 var seen = Set<String>()
@@ -135,6 +137,26 @@ extension AppModel {
         // 本次读失败的项目沿用旧内容；全部失败时不更新「读取时间」，下次进日历再试
         if keep.count < projects.count { sjzCalAt = Date() }
         sjzCalItems = fresh + kept
+        await loadSjzDoneTasks(projects: projects)
+    }
+
+    /// 已完成的结审任务：读失败的项目沿用旧的；还有改动没发给结审时先不读（服务端还没记上刚完成的那条，读回来会把它丢掉）
+    func loadSjzDoneTasks(projects: [SjzProjectStat]) async {
+        guard !SjzSyncQueue.shared.isBusy else { return }
+        var fresh: [DidaTask] = []
+        var failed: Set<String> = []
+        for p in projects {
+            do { fresh += try await sjz.completedTasks(project: p.name, title: p.title.isEmpty ? p.name : p.title) }
+            catch { failed.insert(p.name) }
+        }
+        let names = Set(projects.map(\.name))
+        let kept = sjzDoneTasks.filter { t in
+            guard let pn = SjzTasks.parse(t.id)?.project else { return false }
+            return failed.contains(pn) && names.contains(pn)
+        }
+        guard !SjzSyncQueue.shared.isBusy else { return }
+        let all = fresh + kept
+        if all != sjzDoneTasks { sjzDoneTasks = all }
     }
 
     private static func firstLine(_ s: String) -> String {
@@ -182,7 +204,9 @@ extension AppModel {
         let isList = o.kind == "data_request"
         let sent = o.sentAt.isEmpty || Day.parse(o.sentAt) == nil ? nil : o.sentAt
         let due = o.dueAt.isEmpty || Day.parse(o.dueAt) == nil ? nil : o.dueAt
-        guard let day = isList ? (due ?? sent) : sent else { return nil }
+        // 资料清单一定按「要求提供日期」；取证单发出时填了要求收回日期的，也一样画成「发出 → 收回」的时间段
+        let ranged = isList || due != nil
+        guard let day = ranged ? (due ?? sent) : sent else { return nil }
         var name = o.title.isEmpty ? o.no : o.title
         if name.isEmpty { name = isList ? "资料清单" : "取证单" }
         var parts: [String] = []
@@ -192,11 +216,11 @@ extension AppModel {
             if n > 0 { parts.append("已发出 \(n) 天未收回") }
             else { parts.append("今天发出") }
         }
-        if isList, let due { parts.append("要求 \(due.dropFirst(5)) 前提供") }
-        let overdue = isList && due.map { $0 < today } == true
+        if let due { parts.append(isList ? "要求 \(due.dropFirst(5)) 前提供" : "要求 \(due.dropFirst(5)) 前收回") }
+        let overdue = ranged && due.map { $0 < today } == true
         return SjzCalItem(id: "out:\(project):\(o.path)", kind: isList ? .dataRequest : .evidence, project: project, projectTitle: title,
                           title: name, detail: parts.joined(separator: " · "), day: day,
-                          startDay: isList && sent != nil && sent! < day ? sent : nil, overdue: overdue, outstanding: o)
+                          startDay: ranged && sent != nil && sent! < day ? sent : nil, overdue: overdue, outstanding: o)
     }
 
     private static func calItem(summary s: SjzSummary, project: String, title: String) -> SjzCalItem? {
@@ -242,8 +266,11 @@ extension AppModel {
                 let d = SjzTasks.make(t)
                 dict[d.id] = d
             }
+            // 已完成的：同一条在未完成列表里（刚恢复）就以未完成为准
+            for t in sjzDoneTasks where dict[t.id] == nil { dict[t.id] = t }
         }
-        return Array(dict.values)
+        // 结审发出取证单时生成的「收回」待办：日历里只留取证单自己的「发出 → 收回」横条，不再单独出一条待办
+        return dict.values.filter { !$0.content.contains("#取证单收回") }
     }
 
     /// 结审的线索 / 想法 / 取证单 / 资料清单 / 小结
@@ -267,9 +294,14 @@ extension AppModel {
                               overdue: !t.done && e < today, icon: nil, task: t))
         }
         for it in calSjzVisible {
-            guard it.kind == .dataRequest, let s = it.startDay, s < it.day else { continue }
-            out.append(CalBar(id: it.id, title: it.title, start: s, end: it.day, color: it.color, done: it.settled, overdue: it.overdue,
-                              icon: it.icon, item: it))
+            if it.kind == .dataRequest || it.kind == .evidence, let s = it.startDay, s < it.day {
+                out.append(CalBar(id: it.id, title: it.title, start: s, end: it.day, color: it.color, done: it.settled, overdue: it.overdue,
+                                  icon: it.icon, item: it))
+            } else if it.kind == .evidence, it.outstanding != nil, it.day < today {
+                // 取证单：发出那天 → 今天，还没收回的这段时间画成一条横条（收回后就不再延伸）
+                out.append(CalBar(id: it.id, title: it.title, start: it.day, end: today, color: it.color, done: false, overdue: false,
+                                  icon: it.icon, item: it))
+            }
         }
         return out
     }

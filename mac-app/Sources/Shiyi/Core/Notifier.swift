@@ -192,14 +192,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let now = Date()
         let cal = Day.cal
         var reqs: [(Date, UNNotificationRequest)] = []
-        for (_, ptitle, it) in list where it.kind == "data_request" {
+        for (_, ptitle, it) in list {
             guard let due = Day.parse(it.dueAt), let nineDue = cal.date(bySettingHour: 9, minute: 0, second: 0, of: due) else { continue }
             let name = [it.no, it.matter.isEmpty ? it.title : it.matter].filter { !$0.isEmpty }.joined(separator: " ")
-            let who = it.unit.isEmpty ? "" : "向 \(it.unit) 要的"
+            let isList = it.kind == "data_request"
+            let what = isList ? "资料清单" : "取证单"
+            let who = it.unit.isEmpty ? "" : (isList ? "向 \(it.unit) 要的" : "发给 \(it.unit) 的")
             let plan: [(String, Date, String, String)] = [
-                ("before", cal.date(byAdding: .day, value: -1, to: nineDue) ?? nineDue, "资料清单明天到期", "\(who)\(name)（\(ptitle)）明天要收回"),
-                ("day", nineDue, "资料清单今天到期", "\(who)\(name)（\(ptitle)）今天要收回"),
-                ("late", cal.date(byAdding: .day, value: 1, to: nineDue) ?? nineDue, "资料清单已逾期", "\(who)\(name)（\(ptitle)）过了要求提供日期，还没收回"),
+                ("before", cal.date(byAdding: .day, value: -1, to: nineDue) ?? nineDue, "\(what)明天到期", "\(who)\(name)（\(ptitle)）明天要收回"),
+                ("day", nineDue, "\(what)今天到期", "\(who)\(name)（\(ptitle)）今天要收回"),
+                ("late", cal.date(byAdding: .day, value: 1, to: nineDue) ?? nineDue, "\(what)已逾期", "\(who)\(name)（\(ptitle)）过了\(isList ? "要求提供" : "要求收回")日期，还没收回"),
             ]
             for (tag, when, title, body) in plan {
                 let id = "shiyi.sjzlist.\(tag).\(it.path)"

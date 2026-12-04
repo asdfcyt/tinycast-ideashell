@@ -235,7 +235,7 @@ struct ReaderAIBar: View {
                         // 摘要那条：对话里只写「已生成」，复制 / 摘录的是摘要本身
                         if t.summary && reader.hasSummary { Button("回到摘要") { reader.scrollToTop() } }
                         Button("复制") { copy(t.summary && !t.prompt.isEmpty ? t.prompt : t.text) }
-                        Button("摘到便签") { clip(t.summary && !t.prompt.isEmpty ? t.prompt : t.text) }
+                        Button("摘到便签") { clip(answer: t.summary && !t.prompt.isEmpty ? t.prompt : t.text, for: t) }
                         if isLast { Button("重新生成") { chat.regenerate() } }
                         Spacer()
                     }
@@ -408,8 +408,20 @@ struct ReaderAIBar: View {
         AppModel.current?.showNotice("已复制")
     }
 
-    private func clip(_ text: String) {
-        var t = noCites(text)
+    /// 摘到便签：用户的问题 + AI 的回答，一问一答；追问时只摘这一问一答
+    private func clip(answer: String, for turn: ReaderChat.Turn) {
+        var question = ""
+        if let i = chat.turns.firstIndex(where: { $0.id == turn.id }), i > 0, chat.turns[i - 1].role == .user {
+            let u = chat.turns[i - 1]
+            question = u.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 选中文字后提的问：把引用的原文也带上
+            if !u.quote.isEmpty {
+                let q = u.quote.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                question = "「\(q)」\n" + question
+            }
+        }
+        let a = noCites(answer).trimmingCharacters(in: .whitespacesAndNewlines)
+        var t = question.isEmpty ? a : "问：\(question)\n\n答：\(a)"
         if let u = reader.url { t += "\n\n[\(reader.pageTitle.isEmpty ? (u.host ?? "原文") : reader.pageTitle)](\(u.absoluteString))" }
         StickyController.shared.create(text: t)
     }

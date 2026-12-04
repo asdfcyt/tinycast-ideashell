@@ -237,6 +237,8 @@ final class AppModel: ObservableObject {
     @Changed var calendarError: String?
     /// 日历里的结审数据（线索 / 想法 / 取证单 / 资料清单 / 小结）：只读展示，只放在内存里，不写进滴答 / 闪念贝壳
     @Changed var sjzCalItems: [SjzCalItem] = []
+    /// 结审里已完成的任务（最近半年）：在日历 / 时间线里显示成划掉的已完成待办，完成后不会凭空消失
+    @Changed var sjzDoneTasks: [DidaTask] = []
     var sjzCalAt: Date?
     var sjzCalLoading = false
 

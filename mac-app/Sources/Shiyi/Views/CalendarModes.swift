@@ -26,6 +26,16 @@ struct HourGridView: View {
 
     /// 时间格（可滚动区域）实际的内容宽度：顶上的日期行 / 全天行用同样的宽度，列才对得齐（滚动条会占掉一部分宽度）
     @State private var gridW: CGFloat = 0
+    /// 周视图里鼠标停着的那个点（悬停信息条）
+    @State private var dotHover: String?
+    /// 悬停的那个点在时间格（滚动内容）里的位置和内容：气泡画在整个时间格上层，按左右空间放在点的左边或右边
+    @State private var dotAnchor: DotAnchor?
+    private struct DotAnchor {
+        let key: String
+        let x: CGFloat
+        let y: CGFloat
+        let entry: StripEntry
+    }
     private struct GridWidthKey: PreferenceKey {
         static let defaultValue: CGFloat = 0
         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
@@ -51,11 +61,13 @@ struct HourGridView: View {
                     HStack(alignment: .top, spacing: 0) {
                         hourLabels.frame(width: gutter)
                         ForEach(days, id: \.self) { d in
-                            column(d)
+                            // 悬停信息条会伸到旁边的列上：正在悬停的这一列整列抬到最上层，不被邻列的内容盖住
+                            column(d).zIndex(dotHover?.hasPrefix(d + "#") == true ? 5 : 0)
                             if d != days.last { Divider() }
                         }
                     }
                     .frame(height: rowH * 24)
+                    .overlay(alignment: .topLeading) { bubbleLayer }
                     .background(GeometryReader { g in Color.clear.preference(key: GridWidthKey.self, value: g.size.width) })
                     // 底部留一点空：最后一个小时的块不会贴着下面的收集箱
                     .padding(.bottom, 28)
@@ -75,16 +87,48 @@ struct HourGridView: View {
         let time: String
         let daily: DailyEntry?
         let sjz: SjzCalItem?
+        /// 日记：在这天 Daily Note 里的序号和笔记 id（点开详情用，和右侧时间线里的一致）
+        var index = 0
+        var noteId: String?
+        /// 普通笔记（三角形）
+        var note: NoteInfo?
+        var key: String { "\(index)-\(time)" }
     }
 
     private func stripEntries(_ d: String) -> [StripEntry] {
-        dailyEntries(d).map { StripEntry(time: $0.time, daily: $0, sjz: nil) }
-            + model.calSjzItems(on: d).filter { !$0.clock.isEmpty }.map { StripEntry(time: $0.clock, daily: nil, sjz: $0) }
+        _ = dailyRev
+        let day = model.calendarDailyCache[d]?.day
+        let daily = (day?.entries ?? []).enumerated().filter { !$0.element.time.isEmpty }
+            .map { StripEntry(time: $0.element.time, daily: $0.element, sjz: nil, index: $0.offset, noteId: day?.noteId) }
+        let notes = model.calPlainNotes(on: d).compactMap { n -> StripEntry? in
+            guard let c = n.clock, !c.isEmpty else { return nil }
+            return StripEntry(time: c, daily: nil, sjz: nil, note: n)
+        }
+        return daily + notes + model.calSjzItems(on: d).filter { !$0.clock.isEmpty }.map { StripEntry(time: $0.clock, daily: nil, sjz: $0) }
+    }
+
+    private func noteTitle(_ n: NoteInfo) -> String {
+        let t = n.title.trimmed
+        if !t.isEmpty { return t }
+        return firstLine(n.summary ?? n.text ?? "笔记")
+    }
+
+    /// 笔记：选中这天，右侧打开这条笔记
+    private func openPlainNote(_ n: NoteInfo, day: String) {
+        model.selectCalendarDay(day)
+        model.riverSelect(.note(NoteRef(id: n.id, fallbackTitle: noteTitle(n))))
     }
 
     private func dailyEntries(_ d: String) -> [DailyEntry] {
         _ = dailyRev
         return (model.calendarDailyCache[d]?.day?.entries ?? []).filter { !$0.time.isEmpty }
+    }
+
+    /// 点开一条日记：选中这天，右侧展开这条日记所在的 Daily Note（和时间线里点一下一样）；双击弹出完整页面
+    private func openDaily(_ e: StripEntry, day: String) {
+        model.selectCalendarDay(day)
+        guard let id = e.noteId else { return }
+        model.riverSelect(.note(NoteRef(id: id, fallbackTitle: "Daily Note")), entry: e.key)
     }
 
     private func loadDaily() async {
@@ -128,13 +172,32 @@ struct HourGridView: View {
     }
 
     @ViewBuilder private func stripLabel(_ e: StripEntry, day: String) -> some View {
-        if let d = e.daily { dailyLabel(d, day: day) } else if let s = e.sjz { sjzLabel(s) }
+        if let d = e.daily { dailyLabel(d, entry: e, day: day) }
+        else if let s = e.sjz { sjzLabel(s) }
+        else if let n = e.note { noteLabel(n, entry: e, day: day) }
+    }
+
+    /// 笔记：三角形 + 时间 + 标题，点开右侧看详情，双击弹出完整页面
+    private func noteLabel(_ n: NoteInfo, entry: StripEntry, day: String) -> some View {
+        HStack(spacing: 5) {
+            CalMark(shape: .triangle, color: Color.primary, size: 8)
+            Text(entry.time).font(.system(size: 9.5)).monospacedDigit().foregroundStyle(.secondary)
+            Text(noteTitle(n)).font(.system(size: 10.5)).lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
+        .background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { openPlainNote(n, day: day) }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { model.openNote(n.id, title: noteTitle(n)) })
+        .calHover(.page(.note(NoteRef(id: n.id, fallbackTitle: noteTitle(n)))))
+        .help(noteTitle(n))
     }
 
     /// 结审事项：和日记一样的一行，小图标用事项自己的颜色；点开预览
     private func sjzLabel(_ s: SjzCalItem) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: s.icon).font(.system(size: 9)).foregroundStyle(s.color).frame(width: 8)
+            CalMark(shape: .diamond, color: s.color, hollow: s.edited && s.kind != .doc, size: 8)
             Text(s.clock).font(.system(size: 9.5)).monospacedDigit().foregroundStyle(.secondary)
             Text(s.title).font(.system(size: 10.5)).lineLimit(1).strikethrough(s.settled)
                 .foregroundStyle(s.settled ? Color.secondary : Color.primary)
@@ -144,23 +207,28 @@ struct HourGridView: View {
         .background(s.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { model.openCalItem(s) }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { model.openCalItemInSjz(s) })
         .calHover(.sjz(s))
         .contextMenu { SjzCalMenu(item: s) }
         .help(s.title + "\n" + s.subtitle)
     }
 
-    private func dailyLabel(_ e: DailyEntry, day: String) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(Brand.orange).frame(width: 6, height: 6)
-            Text(e.time).font(.system(size: 9.5)).monospacedDigit().foregroundStyle(.secondary)
-            Text(firstLine(e.text)).font(.system(size: 10.5)).lineLimit(1).strikethrough(e.struck)
-                .foregroundStyle(e.struck ? Color.secondary : Color.primary)
+    private func dailyLabel(_ e: DailyEntry, entry: StripEntry, day: String) -> some View {
+        PaneSelection(pane: model.calPane, match: { p in entry.noteId.map { p.isNote($0, entry: entry.key) } ?? false }) { selected in
+            HStack(spacing: 5) {
+                CalMark(shape: .circle, color: Brand.orange, size: 6)
+                Text(e.time).font(.system(size: 9.5)).monospacedDigit().foregroundStyle(.secondary)
+                Text(firstLine(e.text)).font(.system(size: 10.5)).lineLimit(1).strikethrough(e.struck)
+                    .foregroundStyle(e.struck ? Color.secondary : Color.primary)
+            }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
+            .background(selected ? Brand.orange.opacity(0.16) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture { model.selectCalendarDay(day) }
+        .onTapGesture { openDaily(entry, day: day) }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { if let id = entry.noteId { model.openNote(id, title: "Daily Note") } })
+        .modifier(CalDailyHover(noteId: entry.noteId))
         .help(e.text)
     }
 
@@ -179,15 +247,108 @@ struct HourGridView: View {
         let lanes = laneList
         return ForEach(Array(lanes.enumerated()), id: \.offset) { _, item in
             let y = CGFloat(minutes(item.0.time)) / 60 * rowH
-            let dotColor = item.0.sjz?.color ?? Brand.orange
-            let struck = item.0.daily?.struck ?? (item.0.sjz?.settled ?? false)
-            let tip = item.0.daily.map { "\(item.0.time)  \(firstLine($0.text))" } ?? "\(item.0.time)  \(item.0.sjz?.title ?? "")（\(item.0.sjz?.kindLabel ?? "")）"
-            Circle().fill(dotColor.opacity(struck ? 0.35 : 1)).frame(width: 7, height: 7)
-                .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor).opacity(0.8), lineWidth: 1))
+            let e = item.0
+            let color = e.sjz?.color ?? (e.note != nil ? Color.primary : Brand.orange)
+            let struck = e.daily?.struck ?? (e.sjz?.settled ?? false)
+            let key = day + "#" + e.key + (e.sjz?.id ?? e.note?.id ?? "")
+            let hovering = dotHover == key
+            // 形状和右侧时间线一致：日记 = 圆，笔记 = 三角，结审事项 = 菱形（编辑节点空心）
+            CalMark(shape: e.sjz != nil ? .diamond : (e.note != nil ? .triangle : .circle), color: color.opacity(struck ? 0.35 : 1),
+                    hollow: (e.sjz?.edited ?? false) && e.sjz?.kind != .doc, size: e.sjz != nil ? 10 : (e.note != nil ? 8 : 7))
+                .scaleEffect(hovering ? 1.35 : 1)
+                // 感应区比点大一圈；手势和悬停必须在 .position 之前加，否则它们会撑满整列
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    if inside {
+                        dotHover = key
+                        // 点在整个时间格里的横坐标：左边是小时标签，再往右是一列一列（列之间 1pt 分隔线）
+                        let ci = CGFloat(days.firstIndex(of: day) ?? 0)
+                        dotAnchor = DotAnchor(key: key, x: gutter + ci * (width + 1) + width - 8 - CGFloat(item.1) * 8, y: y, entry: e)
+                    } else if dotHover == key {
+                        dotHover = nil
+                        dotAnchor = nil
+                    }
+                }
+                .onTapGesture {
+                    if let s = e.sjz { model.selectCalendarDay(day); model.openCalItem(s) }
+                    else if let n = e.note { openPlainNote(n, day: day) }
+                    else { openDaily(e, day: day) }
+                }
                 .position(x: width - 8 - CGFloat(item.1) * 8, y: y)
-                .help(tip)
-                .onTapGesture { model.selectCalendarDay(day) }
+                .zIndex(hovering ? 10 : 0)
         }
+    }
+
+    private func bubbleText(_ e: StripEntry) -> String {
+        if let s = e.sjz { return s.title }
+        if let n = e.note { return noteTitle(n) }
+        return e.daily?.text ?? ""
+    }
+
+    /// 悬停信息条：画在整个时间格的上层。左边放得下就放点的左边，放不下（最左一列）放右边，
+    /// 右边也放不下（最右一列）就取空间大的一侧并贴着时间格边缘，保证完整显示；靠近顶部时往下展开，不被全天行挡住
+    @ViewBuilder private var bubbleLayer: some View {
+        if let a = dotAnchor, gridW > 0 {
+            let w = bubbleWidth(bubbleText(a.entry)) + 24
+            let gap: CGFloat = 12
+            let leftRoom = a.x - gap
+            let rightRoom = gridW - a.x - gap
+            let onLeft = leftRoom >= w || (rightRoom < w && leftRoom >= rightRoom)
+            let nearTop = a.y < 60
+            let bubble = dotBubble(a.entry).fixedSize()
+            // 横向：用固定宽度的容器把气泡「靠右 / 靠左」摆好，不依赖气泡自己的尺寸
+            let x0 = onLeft ? max(a.x - gap - w, 0) : min(a.x + gap, max(gridW - w, 0))
+            // 纵向：气泡的竖直中线（靠顶部时用顶边）对到点的高度；先对齐到左上角，再整体偏移到点的位置
+            bubble
+                .alignmentGuide(.top) { d in nearTop ? 0 : d.height / 2 }
+                .offset(x: x0, y: nearTop ? a.y - 7 : a.y)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// 气泡文字区的宽度：按字数估算，短的收窄，长的最多 240
+    private func bubbleWidth(_ text: String) -> CGFloat {
+        min(240, max(110, CGFloat(text.count) * 12.5))
+    }
+
+    /// 悬停信息条
+    @ViewBuilder private func dotBubble(_ e: StripEntry) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let s = e.sjz {
+                HStack(spacing: 5) {
+                    CalMark(shape: .diamond, color: s.color, hollow: s.edited && s.kind != .doc, size: 8)
+                    Text(e.time).font(.system(size: 10.5, weight: .semibold)).monospacedDigit().foregroundStyle(.secondary)
+                    Text(s.kindLabel).font(.system(size: 10)).foregroundStyle(s.color)
+                }
+                Text(s.title).font(.system(size: 11.5, weight: .medium)).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true).frame(width: bubbleWidth(s.title), alignment: .leading)
+                Text(s.subtitle).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: bubbleWidth(s.title), alignment: .leading)
+            } else if let n = e.note {
+                HStack(spacing: 5) {
+                    CalMark(shape: .triangle, color: Color.primary, size: 8)
+                    Text(e.time).font(.system(size: 10.5, weight: .semibold)).monospacedDigit().foregroundStyle(.secondary)
+                    Text("笔记").font(.system(size: 10)).foregroundStyle(Color.primary)
+                }
+                Text(noteTitle(n)).font(.system(size: 11.5, weight: .medium)).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true).frame(width: bubbleWidth(noteTitle(n)), alignment: .leading)
+            } else if let d = e.daily {
+                HStack(spacing: 5) {
+                    CalMark(shape: .circle, color: Brand.orange, size: 7)
+                    Text(e.time).font(.system(size: 10.5, weight: .semibold)).monospacedDigit().foregroundStyle(.secondary)
+                    Text("日记").font(.system(size: 10)).foregroundStyle(Brand.orange)
+                }
+                // 宽度先定死再让文字按这个宽度折行、撑高，长内容才不会溢出气泡
+                Text(d.text).font(.system(size: 11.5)).lineLimit(6)
+                    .fixedSize(horizontal: false, vertical: true).frame(width: bubbleWidth(d.text), alignment: .leading)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        .allowsHitTesting(false)
     }
 
     private var startHour: Int {
@@ -251,9 +412,7 @@ struct HourGridView: View {
                 .frame(width: gutter)
             ForEach(Array(days.enumerated()), id: \.element) { ci, d in
                 let allDay = model.calendarTasks(on: d).filter { $0.time == nil && !layout.spannedIds.contains($0.id) }
-                let notes = model.calPlainNotes(on: d).count
-                // 有具体时间的结审事项（线索 / 想法 / 小结…）落在下面的时间格里；这里只放没有时间的，归成「N 份…」
-                let sjzGroups = SjzGroup.groups(model.calSjzItems(on: d).filter { $0.clock.isEmpty && !layout.spannedIds.contains($0.id) })
+                // 全天行只放全天待办（和节假日）；日记 / 笔记 / 结审的记录都在下面的时间格里
                 let holiday = model.holidays[d]
                 VStack(alignment: .leading, spacing: 1) {
                     // 只给盖住这一列的横条留位置，没有条经过的列不留空
@@ -270,26 +429,6 @@ struct HourGridView: View {
                     if hiddenCount > 0 {
                         Text("+\(hiddenCount)").font(.system(size: 10, weight: .heavy)).foregroundStyle(Brand.orangeDeep)
                     }
-                    let dn = dailyEntries(d).count
-                    if dn > 0, days.count > 1 {
-                        HStack(spacing: 4) {
-                            Circle().fill(Brand.orange).frame(width: 6, height: 6)
-                            Text("\(dn) 条日记").font(.system(size: 11))
-                        }
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
-                        .padding(.horizontal, 5)
-                    }
-                    if notes > 0 {
-                        HStack(spacing: 4) {
-                            Image(systemName: "triangle.fill").font(.system(size: 7))
-                            Text("\(notes) 条笔记").font(.system(size: 11))
-                        }
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: 14)
-                        .padding(.horizontal, 5)
-                    }
-                    ForEach(sjzGroups) { g in SjzCountChip(group: g).padding(.horizontal, -4) }
                 }
                 .padding(.horizontal, 2).padding(.vertical, 4)
                 .frame(maxWidth: .infinity, minHeight: 30, alignment: .topLeading)
@@ -615,5 +754,56 @@ private struct MiniMonth: View {
         } else {
             Color.clear.frame(maxWidth: .infinity, minHeight: 24)
         }
+    }
+}
+
+
+// MARK: - 日历里的小标记：形状和右侧时间线的节点一致（日记 = 圆、笔记 = 三角、待办 = 方块、结审 = 菱形）
+
+struct CalMark: View {
+    enum Form { case circle, diamond, square, triangle }
+    let shape: Form
+    let color: Color
+    var hollow = false
+    var size: CGFloat = 7
+    /// 空心形状的线宽：小尺寸下也要看得清
+    private var line: CGFloat { max(2.2, size * 0.26) }
+
+    var body: some View {
+        Group {
+            switch shape {
+            case .circle:
+                if hollow { Circle().strokeBorder(color, lineWidth: line) } else { Circle().fill(color) }
+            case .diamond:
+                // 先按菱形的边长画好再旋转：空心线条不会被缩放变细
+                let side = size * 0.74
+                if hollow { Rectangle().strokeBorder(color, lineWidth: line).frame(width: side, height: side).rotationEffect(.degrees(45)) }
+                else { Rectangle().fill(color).frame(width: side, height: side).rotationEffect(.degrees(45)) }
+            case .square:
+                if hollow { RoundedRectangle(cornerRadius: 1.5).strokeBorder(color, lineWidth: line) } else { RoundedRectangle(cornerRadius: 1.5).fill(color) }
+            case .triangle:
+                if hollow { CalTriangle().stroke(color, style: StrokeStyle(lineWidth: line, lineJoin: .round)).padding(line / 2) } else { CalTriangle().fill(color) }
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+private struct CalTriangle: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.midX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// 日记行：停着按空格预览当天的 Daily Note
+private struct CalDailyHover: ViewModifier {
+    let noteId: String?
+    func body(content: Content) -> some View {
+        if let id = noteId { content.calHover(.page(.note(NoteRef(id: id, fallbackTitle: "Daily Note")))) } else { content }
     }
 }

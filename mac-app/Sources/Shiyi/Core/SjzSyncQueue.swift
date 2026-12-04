@@ -113,6 +113,17 @@ final class SjzSyncQueue {
 
     /// 本机缓存里的结审任务先改好（界面马上是新的；之后后台刷新也不会闪回旧值）
     private func patchLocal(_ e: Entry, task: DidaTask, model: AppModel) {
+        // 已完成的任务留在日历 / 时间线里（划掉显示），不跟着从未完成列表里消失；恢复或删除就撤掉
+        let fullId = SjzTasks.prefix + e.project + ":" + e.taskId
+        if e.delete || e.fields["status"] == "pending" {
+            model.sjzDoneTasks.removeAll { $0.id == fullId }
+        } else if e.fields["status"] == "completed" {
+            var d = task
+            d.done = true
+            d.completedAt = Int64(Date().timeIntervalSince1970 * 1000)
+            model.sjzDoneTasks.removeAll { $0.id == fullId }
+            model.sjzDoneTasks.append(d)
+        }
         // 刚新建、还在本机暂存里的任务：完成 / 删除就直接撤掉，改字段就改暂存里那份
         if let k = model.sjzLocalAdds.firstIndex(where: { $0.task.project == e.project && $0.task.id == e.taskId }) {
             if e.delete || e.fields["status"] == "completed" {
@@ -204,10 +215,20 @@ final class SjzSyncQueue {
                 if let e = batch.first(where: { $0.project == r.project && $0.taskId == r.id }) { hard.append((e, r.error)) }
             }
         } catch {
+            let locked = Self.isLocked(error)
             for var e in batch {
                 e.attempts += 1
-                if Self.isTransient(error), e.attempts < Self.maxAttempts { retry.append(e) }
+                if locked {
+                    // 结审锁定（屏幕锁定 / 空闲 / WorkBuddy 在运行）：写操作暂时发不进去。
+                    // 改动留在本机队列里，界面保持已完成，等解锁后自动发送，不当作失败、不还原
+                    e.attempts = min(e.attempts, Self.backoff.count)
+                    retry.append(e)
+                } else if Self.isTransient(error), e.attempts < Self.maxAttempts { retry.append(e) }
                 else { hard.append((e, error.localizedDescription)) }
+            }
+            if locked, !notedLocked {
+                notedLocked = true
+                model.showNotice("结审已锁定，改动先存在本机，解锁后自动同步")
             }
         }
 
@@ -223,6 +244,7 @@ final class SjzSyncQueue {
         inflight = []
         persist()
         flushing = false
+        if retry.isEmpty { notedLocked = false }
 
         if !entries.isEmpty {
             let attempt = max(0, (entries.map(\.attempts).max() ?? 1) - 1)
@@ -238,11 +260,24 @@ final class SjzSyncQueue {
         return entries.isEmpty
     }
 
+    private var notedLocked = false
+
+    /// 结审锁定时服务端返回的错误（「结审已锁定，请先在结审里登录解锁」…）
+    private static func isLocked(_ error: Error) -> Bool {
+        let text = (error as? McpError).map { e -> String in
+            switch e {
+            case let .tool(m), let .proto(m), let .rpc(_, m), let .http(_, m): return m
+            default: return ""
+            }
+        } ?? error.localizedDescription
+        return text.contains("已锁定") || text.contains("先解锁")
+    }
+
     private static func isTransient(_ error: Error) -> Bool {
         if error is URLError { return true }
         if let e = error as? McpError {
             switch e {
-            case .sessionExpired, .proto: return true
+            case .sessionExpired, .proto, .rateLimited: return true
             case let .http(code, _): return code >= 500 || code == 429 || code == 408
             default: return false
             }
