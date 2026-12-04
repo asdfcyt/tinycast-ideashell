@@ -474,7 +474,7 @@ struct HourGridView: View {
 
     private struct Placed: Identifiable {
         enum Kind {
-            case task(DidaTask), reading(ReadingEntry)
+            case task(DidaTask), reading(ReadingCluster)
             var isReading: Bool { if case .reading = self { return true } else { return false } }
         }
         let kind: Kind
@@ -496,11 +496,11 @@ struct HourGridView: View {
     }
 
     /// 同一时段撞车的待办 / 阅读分到不同的车道，并排显示
-    private func place(_ tasks: [DidaTask], reads: [ReadingEntry]) -> (placed: [Placed], lanes: Int) {
+    private func place(_ tasks: [DidaTask], reads: [ReadingCluster]) -> (placed: [Placed], lanes: Int) {
         var items: [(kind: Placed.Kind, start: Int, minutes: Int)] = tasks.map { (Placed.Kind.task($0), minutes($0.time ?? ""), blockMinutes) }
         for e in reads {
-            let c = Day.cal.dateComponents([.hour, .minute], from: e.startDate)
-            items.append((Placed.Kind.reading(e), (c.hour ?? 0) * 60 + (c.minute ?? 0), max(Int((Double(e.seconds) / 60).rounded(.up)), 20)))
+            let c = Day.cal.dateComponents([.hour, .minute], from: e.start)
+            items.append((Placed.Kind.reading(e), (c.hour ?? 0) * 60 + (c.minute ?? 0), max(e.spanMinutes, 20)))
         }
         var ends: [Int] = []
         var out: [Placed] = []
@@ -540,7 +540,7 @@ struct HourGridView: View {
 
     private func column(_ d: String) -> some View {
         let timed = model.calendarTasks(on: d).filter { $0.time != nil }
-        let layout = place(timed, reads: ReadingLog.shared.entries(on: d))
+        let layout = place(timed, reads: ReadingLog.shared.clusters(on: d))
         let selected = d == model.calendarDay && days.count > 1
         let entries = stripEntries(d)
         let labels = days.count == 1 ? dailyLabels(entries) : []
@@ -654,18 +654,28 @@ struct HourGridView: View {
         .shadow(color: Brand.orange.opacity(0.4), radius: 4, y: 1)
     }
 
-    /// 阅读卡片：和待办块一样落在读的那个时刻，读得越久卡片越高；点一下回到那篇文章
-    private func readingBlock(_ e: ReadingEntry) -> some View {
-        let c = Day.cal.dateComponents([.hour, .minute], from: e.startDate)
-        let time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
-        let title = e.title.isEmpty ? (e.source.isEmpty ? "阅读" : e.source) : e.title
-        let dur = e.seconds < 60 ? "不到1分" : DayMix.focusText(e.minutes)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 3) {
+    /// 阅读卡片：连着读的几段合成一块，落在开始读的时刻，读得越久越高；点一下回到文章（读了好几篇的，右键选）
+    private func readingBlock(_ c: ReadingCluster) -> some View {
+        let hm = Day.cal.dateComponents([.hour, .minute], from: c.start)
+        let time = String(format: "%02d:%02d", hm.hour ?? 0, hm.minute ?? 0)
+        let dur = c.seconds < 60 ? "不到1分" : DayMix.focusText(c.minutes)
+        let single = c.articles.count == 1
+        func name(_ a: ReadingCluster.Article) -> String { a.title.isEmpty ? (a.source.isEmpty ? "阅读" : a.source) : a.title }
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Image(systemName: "book.fill").font(.system(size: 9))
-                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(2)
+                if single {
+                    Text(name(c.articles[0])).font(.system(size: 11, weight: .semibold)).lineLimit(2)
+                } else {
+                    Text("读了 \(c.articles.count) 篇").font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                }
             }
             Text(time + " · " + dur).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            if !single {
+                ForEach(Array(c.articles.enumerated()), id: \.offset) { _, a in
+                    Text(name(a)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
         }
         .padding(.horizontal, 5).padding(.vertical, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -673,8 +683,13 @@ struct HourGridView: View {
         .foregroundStyle(Color.primary)
         .clipped()
         .contentShape(Rectangle())
-        .onTapGesture { if !e.link.isEmpty { model.openArticle(e.link) } }
-        .help("\(time) 阅读 \(dur)\n\(title)" + (e.source.isEmpty ? "" : "\n" + e.source))
+        .onTapGesture { if let l = c.articles.last?.link, !l.isEmpty { model.openArticle(l) } }
+        .contextMenu {
+            ForEach(Array(c.articles.enumerated()), id: \.offset) { _, a in
+                Button(name(a)) { if !a.link.isEmpty { model.openArticle(a.link) } }
+            }
+        }
+        .help("\(time) 阅读 \(dur)\n" + c.articles.map(name).joined(separator: "\n"))
     }
 
     private func block(_ t: DidaTask) -> some View {

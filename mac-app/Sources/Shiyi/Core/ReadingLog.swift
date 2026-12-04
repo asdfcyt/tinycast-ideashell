@@ -18,6 +18,23 @@ struct ReadingEntry: Codable, Identifiable, Hashable {
     var day: String { Day.string(startDate) }
 }
 
+/// 日历里的一张阅读卡片：断断续续读的几段（间隔不到 20 分钟）合成一块，一天只有几块，读得越久卡片越高
+struct ReadingCluster: Identifiable {
+    struct Article: Hashable { var title: String; var link: String; var source: String }
+
+    let id: String
+    let start: Date
+    let end: Date
+    /// 实际在读的秒数（不含停顿）
+    let seconds: Int
+    /// 这一块里读过的文章（按先后、去重）
+    let articles: [Article]
+
+    var minutes: Int { seconds / 60 }
+    /// 卡片占的时间跨度（分钟）
+    var spanMinutes: Int { max(Int((end.timeIntervalSince(start) / 60).rounded(.up)), 1) }
+}
+
 /// 每秒一次的时钟：只有标题栏上的计时器订阅它，不让整个阅读页每秒重画
 @MainActor
 final class ReadingClock: ObservableObject {
@@ -127,6 +144,32 @@ final class ReadingLog: ObservableObject {
             if let i = list.firstIndex(where: { $0.id == c.id }) { list[i] = c } else { list.append(c) }
         }
         return list.filter { $0.seconds >= Self.minSeconds }.sorted { $0.startMs < $1.startMs }
+    }
+
+    /// 日历用：这天的阅读按「连着读」合成几块
+    func clusters(on day: String, gapMinutes: Double = 20) -> [ReadingCluster] {
+        var out: [ReadingCluster] = []
+        var group: [ReadingEntry] = []
+        func flush() {
+            guard let first = group.first else { return }
+            var seen = Set<String>()
+            var arts: [ReadingCluster.Article] = []
+            for e in group {
+                let k = e.link.isEmpty ? e.title : e.link
+                if seen.insert(k).inserted { arts.append(.init(title: e.title, link: e.link, source: e.source)) }
+            }
+            let end = group.map(\.endDate).max() ?? first.endDate
+            out.append(ReadingCluster(id: first.id, start: first.startDate, end: end, seconds: group.reduce(0) { $0 + $1.seconds }, articles: arts))
+            group = []
+        }
+        var groupEnd = Date.distantPast
+        for e in entries(on: day) {
+            if !group.isEmpty, e.startDate.timeIntervalSince(groupEnd) > gapMinutes * 60 { flush() }
+            group.append(e)
+            groupEnd = max(groupEnd, e.endDate)
+        }
+        flush()
+        return out
     }
 
     /// 这天读了多少分钟（含正在读的这一段）
