@@ -145,6 +145,7 @@ struct FeedsSidebar: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(it.read ? "标为未读" : "标为已读") { store.setRead(it.id, !it.read); if it.read { ReaderPositions.shared.clearDone(it.link) } }
+            Button(ReaderPositions.shared.isDone(it.link) ? "取消读完标记" : "标为读完") { ReaderPositions.shared.toggleDone(it.link) }
             Button(it.starred ? "取消星标" : "加星标") { store.toggleStar(it.id) }
             Button("稍后读（存成待办）") { Task { await AppModel.current?.saveReadLater(title: it.title, link: it.link) } }
             if let u = URL(string: it.link) { Button("在浏览器中打开") { NSWorkspace.shared.open(u) } }

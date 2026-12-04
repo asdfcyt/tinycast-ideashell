@@ -540,6 +540,7 @@ struct ReadingView: View {
                     .help("阅读外观")
                     toolButton("note.text.badge.plus", "把选中的文字摘到便签（带出处）") { Task { await reader.clipSelectionToSticky() } }
                 }
+                ReadDoneButton(reader: reader)
                 toolButton("safari", "在浏览器中打开") { reader.openInBrowser() }
             }
         }

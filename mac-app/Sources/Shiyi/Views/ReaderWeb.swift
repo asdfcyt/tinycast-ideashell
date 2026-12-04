@@ -413,6 +413,8 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// 当前这篇的记录用的键（打开时的地址）
     private var positionKey: String?
+    /// 当前这篇文章的键（手动勾选「读完」用）
+    var currentArticleKey: String? { article ? positionKey : nil }
     /// 打开时读到的上次位置，页面加载完再滚过去
     private var restoreRatio: Double?
     /// 还没滚回去之前不记位置（否则页面刚加载的 0 会把上次的位置盖掉）

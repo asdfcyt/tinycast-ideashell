@@ -11,6 +11,8 @@ struct ArticleMenu: View {
         let marks = ArticleMarks.shared
         let read = marks.isRead(link)
         Button(read ? "标为未读" : "标为已读") { marks.setRead(link, !read); if read { ReaderPositions.shared.clearDone(link) } }
+        let done = ReaderPositions.shared.isDone(link)
+        Button(done ? "取消读完标记" : "标为读完") { ReaderPositions.shared.toggleDone(link) }
         Button(FeedStore.shared.isStarred(link: link) ? "取消星标" : "加星标") {
             FeedStore.shared.toggleExternalStar(title: title, link: link, summary: summary)
         }

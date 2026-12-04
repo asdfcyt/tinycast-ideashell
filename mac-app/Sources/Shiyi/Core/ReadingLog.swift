@@ -430,6 +430,10 @@ final class ReaderPositions: ObservableObject {
         save()
     }
 
+    func toggleDone(_ key: String) {
+        if isDone(key) { clearDone(key) } else { markDone(key) }
+    }
+
     func clearDone(_ key: String) {
         guard doneSet.remove(key) != nil else { return }
         objectWillChange.send()

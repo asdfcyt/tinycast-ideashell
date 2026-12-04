@@ -78,3 +78,20 @@ struct ReadRing: View {
         }
     }
 }
+
+/// 阅读页标题栏上的「读完」勾选：自动判定读完之外，也可以手动勾选 / 取消
+struct ReadDoneButton: View {
+    @ObservedObject private var positions = ReaderPositions.shared
+    @ObservedObject var reader: ReaderController
+
+    var body: some View {
+        if let key = reader.currentArticleKey {
+            let done = positions.isDone(key)
+            Button { positions.toggleDone(key) } label: {
+                Image(systemName: done ? "checkmark.circle.fill" : "checkmark.circle")
+                    .foregroundStyle(done ? Color.green : Color.primary)
+            }
+            .help(done ? "已读完，点一下取消" : "标为读完（读完的文章在目录里显示打勾）")
+        }
+    }
+}
