@@ -47,6 +47,7 @@ struct HighlightEditor: View {
             focused = true
         }
         .onDisappear { reader.setHighlightNote(edit.id, note) }
+        .onExitCommand { done() }
     }
 
     private func done() {

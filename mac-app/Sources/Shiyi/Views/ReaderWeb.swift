@@ -640,7 +640,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
       }
       document.addEventListener('click', function (e) {
         var m = e.target && e.target.closest && e.target.closest('mark.sy-hl');
-        if (!m) { return; }
+        if (!m) { if (open) { open = false; post({ hlClose: true }); } return; }
         var sel = window.getSelection();
         if (sel && !sel.isCollapsed) { return; }
         var id = m.getAttribute('data-hl'), r = rectOf(id);
@@ -662,6 +662,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
           var h = { id: id, text: t.slice(s, e), prefix: t.slice(Math.max(0, s - 24), s), suffix: t.slice(e, e + 24) };
           if (!wrap(s, e, id, false)) { return ''; }
           sel.removeAllRanges();
+          open = true;
           h.rect = rectOf(id); h.w = window.innerWidth;
           return JSON.stringify(h);
         },
