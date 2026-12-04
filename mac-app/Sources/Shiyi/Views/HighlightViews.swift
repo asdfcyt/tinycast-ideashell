@@ -9,7 +9,7 @@ struct HighlightEditor: View {
     @State private var note = ""
     @FocusState private var focused: Bool
 
-    private static let width: CGFloat = 290
+    private static let width: CGFloat = 300
 
     private var quote: String {
         guard let k = reader.articleKey else { return "" }
@@ -20,27 +20,47 @@ struct HighlightEditor: View {
         let viewW = reader.webView.bounds.width, viewH = reader.webView.bounds.height
         let x = min(max(edit.rect.minX, 10), max(10, viewW - Self.width - 10))
         // 优先放在划线下面；下面放不下就放上面
-        let below = edit.rect.maxY + 8 + 150 < viewH
-        let y = below ? edit.rect.maxY + 8 : max(8, edit.rect.minY - 158)
-        VStack(alignment: .leading, spacing: 8) {
-            Text(quote).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        let below = edit.rect.maxY + 8 + 160 < viewH
+        let y = below ? edit.rect.maxY + 8 : max(8, edit.rect.minY - 168)
+        VStack(alignment: .leading, spacing: 10) {
+            // 划的那句话
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(Color.yellow).frame(width: 3)
+                Text(quote).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            // 批注输入：无边框，浅底，聚焦时不画蓝色描边
             TextField("写下你的想法…", text: $note, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(1 ... 5)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13.5))
+                .lineLimit(2 ... 6)
                 .focused($focused)
+                .focusEffectDisabled()
                 .onSubmit { done() }
-            HStack {
-                Button(role: .destructive) { reader.removeHighlight(edit.id) } label: { Label("删除划线", systemImage: "trash") }
-                    .buttonStyle(.borderless).font(.caption).foregroundStyle(.red)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            HStack(spacing: 10) {
+                Button { reader.removeHighlight(edit.id) } label: {
+                    Image(systemName: "trash").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain).help("删除这处划线")
                 Spacer()
-                Button("完成") { done() }.buttonStyle(.borderedProminent).controlSize(.small).tint(Brand.orange)
+                Text("↩ 保存").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Button { done() } label: {
+                    Text("完成").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 4)
+                        .background(Brand.orange, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(width: Self.width)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.14), radius: 14, y: 5)
         .offset(x: x, y: y)
         .onAppear {
             if let k = reader.articleKey { note = store.items(k).first { $0.id == edit.id }?.note ?? "" }
