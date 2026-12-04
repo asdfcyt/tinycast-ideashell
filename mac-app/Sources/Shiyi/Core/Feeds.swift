@@ -434,6 +434,25 @@ final class FeedStore: ObservableObject {
     func add(_ input: String) async throws -> FeedSource {
         var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { throw FeedError.message("请输入网址") }
+        // RSSHub：认得的路由 / 网站主页链接，订阅源地址存成 rsshub://路由，刷新时再拼上当前实例
+        if let route = RSSHub.route(from: s) {
+            guard let url = URL(string: RSSHub.resolve(route)) else { throw FeedError.message("RSSHub 路由格式不对") }
+            let parsed: ParsedFeed
+            do { parsed = try await Self.discover(url).1 } catch {
+                throw FeedError.message(error.localizedDescription + "。RSSHub 实例：\(RSSHub.host)（公共实例常被限流，可在下方改成自己的实例）")
+            }
+            if let exist = sources.first(where: { $0.url == route }) {
+                selection = .feed(exist.id)
+                return exist
+            }
+            var src = FeedSource(id: UUID().uuidString, url: route, title: parsed.title.isEmpty ? route : parsed.title, site: parsed.site)
+            src.fetched = Date()
+            sources.append(src)
+            merge(parsed, into: src.id)
+            selection = .feed(src.id)
+            scheduleSave()
+            return src
+        }
         if s.hasPrefix("feed://") { s = "https://" + s.dropFirst(7) }
         if !s.contains("://") { s = "https://" + s }
         guard let url = URL(string: s) else { throw FeedError.message("网址格式不对") }
@@ -534,8 +553,11 @@ final class FeedStore: ObservableObject {
         xp.delegate = p
         xp.parse()
         var added = 0
-        for f in p.found where !sources.contains(where: { $0.url == f.url }) {
-            sources.append(FeedSource(id: UUID().uuidString, url: f.url, title: f.title))
+        for f in p.found {
+            // 公共实例的 RSSHub 链接转成路由，以后换实例也能用
+            let url = URL(string: f.url)?.host == "rsshub.app" ? (RSSHub.route(from: f.url) ?? f.url) : f.url
+            if sources.contains(where: { $0.url == url }) { continue }
+            sources.append(FeedSource(id: UUID().uuidString, url: url, title: f.title))
             added += 1
         }
         scheduleSave()
@@ -548,7 +570,7 @@ final class FeedStore: ObservableObject {
             s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
                 .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
         }
-        let lines = sources.filter { !$0.url.hasPrefix("local:") }.map { "    <outline type=\"rss\" text=\"\(esc($0.title))\" title=\"\(esc($0.title))\" xmlUrl=\"\(esc($0.url))\" htmlUrl=\"\(esc($0.site))\"/>" }
+        let lines = sources.filter { !$0.url.hasPrefix("local:") }.map { "    <outline type=\"rss\" text=\"\(esc($0.title))\" title=\"\(esc($0.title))\" xmlUrl=\"\(esc(RSSHub.resolve($0.url)))\" htmlUrl=\"\(esc($0.site))\"/>" }
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head><title>拾忆订阅</title></head>\n  <body>\n" + lines.joined(separator: "\n") + "\n  </body>\n</opml>\n"
     }
 
@@ -577,7 +599,7 @@ final class FeedStore: ObservableObject {
     }
 
     nonisolated private static func fetch(_ s: FeedSource) async -> FetchResult {
-        guard let url = URL(string: s.url) else { return .failed("网址无效") }
+        guard let url = URL(string: RSSHub.resolve(s.url)) else { return .failed("网址无效") }
         do {
             let (data, h) = try await request(url, etag: s.etag, modified: s.modified)
             if h.statusCode == 304 { return .notModified }

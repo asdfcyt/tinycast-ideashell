@@ -256,6 +256,7 @@ struct AddFeedSheet: View {
     @State private var text = ""
     @State private var busy = false
     @State private var error: String?
+    @AppStorage(RSSHub.baseKey) private var hubBase = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -265,6 +266,22 @@ struct AddFeedSheet: View {
                 .onSubmit { submit() }
             if let e = error { Text(e).font(.caption).foregroundStyle(.red) }
             Text("也可以直接粘贴 RSS / Atom 地址；网站首页会自动查找它的订阅源。").font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("没有订阅源的网站（微博、B 站、知乎、Telegram、X、即刻等）用 RSSHub 订阅：直接粘贴博主主页链接就会自动转换；也可以填 rsshub://路由 或 /路由，例如 /bilibili/user/video/2267573。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text("实例").font(.caption)
+                        TextField(RSSHub.defaultBase, text: $hubBase).textFieldStyle(.roundedBorder).font(.caption)
+                    }
+                    Text("公共实例 rsshub.app 在国内可能很慢或被限流，建议填自己搭建的实例地址；改了以后已订阅的 RSSHub 源会自动用新地址。")
+                        .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                    Link("查看支持的网站和路由", destination: RSSHub.docs).font(.caption)
+                }
+                .padding(.top, 4)
+            } label: {
+                Text("RSSHub（没有订阅源的网站）").font(.caption.weight(.semibold))
+            }
             Divider()
             Text("推荐").font(.caption.weight(.bold)).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 4) {

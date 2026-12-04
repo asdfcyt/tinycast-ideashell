@@ -466,6 +466,12 @@ struct ReadingView: View {
                         }
                     }
                     .animation(.smooth(duration: 0.18), value: reader.selectionRect != nil)
+                    // 点一处划线：批注小卡片
+                    .overlay(alignment: .topLeading) {
+                        if reader.article, let e = reader.hlEdit {
+                            HighlightEditor(reader: reader, edit: e).id(e.id)
+                        }
+                    }
                     // AI 助手：正文右下角的悬浮圆钮，点开后向左展开成输入胶囊
                     .overlay(alignment: .bottomTrailing) {
                         if reader.article {
@@ -540,6 +546,7 @@ struct ReadingView: View {
                     .help("阅读外观")
                     toolButton("note.text.badge.plus", "把选中的文字摘到便签（带出处）") { Task { await reader.clipSelectionToSticky() } }
                 }
+                HighlightsButton(reader: reader)
                 ReadDoneButton(reader: reader)
                 toolButton("safari", "在浏览器中打开") { reader.openInBrowser() }
             }

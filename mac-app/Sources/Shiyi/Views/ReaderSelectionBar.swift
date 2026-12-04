@@ -6,7 +6,7 @@ struct ReaderSelectionBar: View {
     @ObservedObject var reader: ReaderController
     let rect: ReaderController.SelRect
 
-    private static let size = CGSize(width: 244, height: 34)
+    private static let size = CGSize(width: 366, height: 34)
 
     var body: some View {
         let w = Self.size.width, h = Self.size.height
@@ -19,7 +19,9 @@ struct ReaderSelectionBar: View {
         // 选区滚出窗口了就不显示
         let visible = rect.last.maxY > 0 && rect.first.minY < viewH - 20
         HStack(spacing: 0) {
-            item("highlighter", "解释") { reader.askAI(.explain, quote: reader.selection) }
+            hlItem("highlighter", "划线", note: false)
+            hlItem("square.and.pencil", "批注", note: true)
+            item("lightbulb", "解释") { reader.askAI(.explain, quote: reader.selection) }
             item("text.bubble", "白话") { reader.askAI(.plain, quote: reader.selection) }
             item("character.bubble", "翻译") { reader.askAI(.translate, quote: reader.selection) }
             item("ellipsis.bubble", "追问") { reader.askAI(.ask(""), quote: reader.selection) }
@@ -32,6 +34,22 @@ struct ReaderSelectionBar: View {
         .offset(x: x, y: y)
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
+    }
+
+    /// 划线 / 批注：把选中的文字标黄存下来（批注接着弹出输入框）
+    private func hlItem(_ icon: String, _ text: String, note: Bool) -> some View {
+        Button {
+            if reader.selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+            Task { await reader.addHighlight(thenNote: note) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.yellow)
+                Text(text).font(.system(size: 12.5, weight: .medium))
+            }
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func item(_ icon: String, _ text: String, _ action: @escaping () -> Void) -> some View {
