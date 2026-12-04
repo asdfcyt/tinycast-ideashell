@@ -524,7 +524,7 @@ struct ReadingView: View {
                         }
                     } label: {
                         if reader.translating { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "character.bubble").symbolVariant(reader.translateMode == .off ? .none : .fill) }
+                        else { Image(systemName: "translate").foregroundStyle(reader.translateMode == .off ? Color.primary : Brand.orange) }
                     }
                     .help("翻译：AI 翻译成中文，译文跟在原文下面，翻过的自动保留")
                     Menu {

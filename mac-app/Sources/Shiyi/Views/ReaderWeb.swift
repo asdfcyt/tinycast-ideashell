@@ -308,6 +308,38 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         return out
     }
 
+    /// 导入的字体文件里哪个含有这个字体族（系统自带的字体族返回 nil）
+    private static func importedFile(for family: String) -> URL? {
+        for path in UserDefaults.standard.stringArray(forKey: fontFilesKey) ?? [] {
+            let u = URL(fileURLWithPath: path)
+            if families(in: u).contains(family) { return u }
+        }
+        return nil
+    }
+
+    /// 网页进程看不到我们登记的字体：导入的字体文件直接以 @font-face（data 地址）塞进当前页面
+    private var embedded: (path: String, b64: String)?
+
+    func embedCustomFont() {
+        let remove = "var o=document.getElementById('sy-custom-face');if(o){o.remove();}"
+        guard font == "custom", !customFont.isEmpty, let u = Self.importedFile(for: customFont) else {
+            webView.evaluateJavaScript("(function(){" + remove + "})()", completionHandler: nil)
+            return
+        }
+        if embedded?.path != u.path {
+            guard let data = FileManager.default.contents(atPath: u.path) else { return }
+            embedded = (u.path, data.base64EncodedString())
+        }
+        guard let b64 = embedded?.b64 else { return }
+        let mime = u.pathExtension.lowercased() == "otf" ? "font/otf" : "font/ttf"
+        let fam = customFont.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "'", with: "")
+        let key = fam + "|" + String(b64.count)
+        let js = "(function(){var s=document.getElementById('sy-custom-face');if(s&&s.dataset.k==='\(key)'){return;}"
+            + "if(!s){s=document.createElement('style');s.id='sy-custom-face';(document.head||document.documentElement).appendChild(s);}"
+            + "s.dataset.k='\(key)';s.textContent='@font-face{font-family:\"\(fam)\";src:url(data:\(mime);base64,\(b64));font-display:swap}';})()"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     private static func families(in url: URL) -> [String] {
         let list = (CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor]) ?? []
         var out: [String] = []
@@ -491,6 +523,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     /// 排版变了：下次打开的页面用新值，当前页立刻更新
     private func push() {
         installScript()
+        embedCustomFont()
         webView.evaluateJavaScript("window.__syReader && window.__syReader.set(\(settingsJSON))", completionHandler: nil)
     }
 
@@ -1147,6 +1180,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         updateBack()
         if let u = webView.url { url = u; onLogin = u.host == "u.caixin.com" }
         Task { await refreshLogin() }
+        embedCustomFont()
         if posRestoring, let key = positionKey, webView.url?.path == URL(string: key)?.path { restorePosition() }
     }
 
