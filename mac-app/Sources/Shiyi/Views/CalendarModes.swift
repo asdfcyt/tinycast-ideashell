@@ -473,10 +473,21 @@ struct HourGridView: View {
     }
 
     private struct Placed: Identifiable {
-        let task: DidaTask
+        enum Kind {
+            case task(DidaTask), reading(ReadingEntry)
+            var isReading: Bool { if case .reading = self { return true } else { return false } }
+        }
+        let kind: Kind
         let start: Int
+        /// 占多少分钟的高度：待办是固定块，阅读按实际读了多久
+        let minutes: Int
         let lane: Int
-        var id: String { task.id }
+        var id: String {
+            switch kind {
+            case let .task(t): return t.id
+            case let .reading(e): return "read|" + e.id
+            }
+        }
     }
 
     private func minutes(_ time: String) -> Int {
@@ -484,16 +495,20 @@ struct HourGridView: View {
         return (p.first ?? 0) * 60 + (p.count > 1 ? p[1] : 0)
     }
 
-    /// 同一时段撞车的待办分到不同的车道，并排显示
-    private func place(_ tasks: [DidaTask]) -> (placed: [Placed], lanes: Int) {
+    /// 同一时段撞车的待办 / 阅读分到不同的车道，并排显示
+    private func place(_ tasks: [DidaTask], reads: [ReadingEntry]) -> (placed: [Placed], lanes: Int) {
+        var items: [(kind: Placed.Kind, start: Int, minutes: Int)] = tasks.map { (Placed.Kind.task($0), minutes($0.time ?? ""), blockMinutes) }
+        for e in reads {
+            let c = Day.cal.dateComponents([.hour, .minute], from: e.startDate)
+            items.append((Placed.Kind.reading(e), (c.hour ?? 0) * 60 + (c.minute ?? 0), max(Int((Double(e.seconds) / 60).rounded(.up)), 20)))
+        }
         var ends: [Int] = []
         var out: [Placed] = []
-        for t in tasks.sorted(by: { minutes($0.time ?? "") < minutes($1.time ?? "") }) {
-            let s = minutes(t.time ?? "")
-            let lane = ends.firstIndex { $0 <= s } ?? ends.count
+        for it in items.sorted(by: { $0.start < $1.start }) {
+            let lane = ends.firstIndex { $0 <= it.start } ?? ends.count
             if lane == ends.count { ends.append(0) }
-            ends[lane] = s + blockMinutes
-            out.append(Placed(task: t, start: s, lane: lane))
+            ends[lane] = it.start + it.minutes
+            out.append(Placed(kind: it.kind, start: it.start, minutes: it.minutes, lane: lane))
         }
         return (out, max(ends.count, 1))
     }
@@ -521,30 +536,11 @@ struct HourGridView: View {
             }
         }
         .frame(width: Self.railW, height: rowH * 24, alignment: .topLeading)
-        .overlay(alignment: .topLeading) { readingRail(d) }
-    }
-
-    /// 阅读的时段：紧挨着专注条右边的一条暖棕色细条；停着看是读了哪篇
-    private func readingRail(_ d: String) -> some View {
-        let items = ReadingLog.shared.entries(on: d)
-        return ZStack(alignment: .topLeading) {
-            ForEach(items) { e in
-                let c = Day.cal.dateComponents([.hour, .minute], from: e.startDate)
-                let startMin = (c.hour ?? 0) * 60 + (c.minute ?? 0)
-                let h = max(CGFloat(e.seconds) / 3600 * rowH, 3)
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(DayMix.readingColor)
-                    .frame(width: 3, height: h)
-                    .offset(x: Self.railW, y: CGFloat(startMin) / 60 * rowH)
-                    .help("\(String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)) · 阅读 \(e.seconds < 60 ? "不到1分" : DayMix.focusText(e.minutes))" + (e.title.isEmpty ? "" : "\n" + e.title))
-            }
-        }
-        .frame(width: Self.railW + 3, height: rowH * 24, alignment: .topLeading)
     }
 
     private func column(_ d: String) -> some View {
         let timed = model.calendarTasks(on: d).filter { $0.time != nil }
-        let layout = place(timed)
+        let layout = place(timed, reads: ReadingLog.shared.entries(on: d))
         let selected = d == model.calendarDay && days.count > 1
         let entries = stripEntries(d)
         let labels = days.count == 1 ? dailyLabels(entries) : []
@@ -600,11 +596,17 @@ struct HourGridView: View {
                     .allowsHitTesting(false)
                 }
                 ForEach(layout.placed) { p in
-                    block(p.task)
-                        .frame(width: max(laneW - 3, 10),
-                               height: max(min(rowH * CGFloat(blockMinutes) / 60 - 2, rowH * 24 - CGFloat(p.start) / 60 * rowH - 2), 16),
-                               alignment: .topLeading)
-                        .offset(x: rail + CGFloat(p.lane) * laneW + 1, y: CGFloat(p.start) / 60 * rowH + 1)
+                    Group {
+                        switch p.kind {
+                        case let .task(t): block(t)
+                        case let .reading(e): readingBlock(e)
+                        }
+                    }
+                    .frame(width: max(laneW - 3, 10),
+                           height: max(min(p.kind.isReading ? rowH * CGFloat(p.minutes) / 60 - 2 : rowH * CGFloat(blockMinutes) / 60 - 2,
+                                           rowH * 24 - CGFloat(p.start) / 60 * rowH - 2), 16),
+                           alignment: .topLeading)
+                    .offset(x: rail + CGFloat(p.lane) * laneW + 1, y: CGFloat(p.start) / 60 * rowH + 1)
                 }
                 focusRail(d)
                 if strip > 0 {
@@ -650,6 +652,29 @@ struct HourGridView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Brand.orange, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .shadow(color: Brand.orange.opacity(0.4), radius: 4, y: 1)
+    }
+
+    /// 阅读卡片：和待办块一样落在读的那个时刻，读得越久卡片越高；点一下回到那篇文章
+    private func readingBlock(_ e: ReadingEntry) -> some View {
+        let c = Day.cal.dateComponents([.hour, .minute], from: e.startDate)
+        let time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        let title = e.title.isEmpty ? (e.source.isEmpty ? "阅读" : e.source) : e.title
+        let dur = e.seconds < 60 ? "不到1分" : DayMix.focusText(e.minutes)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 3) {
+                Image(systemName: "book.fill").font(.system(size: 9))
+                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(2)
+            }
+            Text(time + " · " + dur).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+        }
+        .padding(.horizontal, 5).padding(.vertical, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DayMix.readingColor.opacity(0.26), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .foregroundStyle(Color.primary)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { if !e.link.isEmpty { model.openArticle(e.link) } }
+        .help("\(time) 阅读 \(dur)\n\(title)" + (e.source.isEmpty ? "" : "\n" + e.source))
     }
 
     private func block(_ t: DidaTask) -> some View {

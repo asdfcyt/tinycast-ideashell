@@ -277,6 +277,50 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         webView.allowsBackForwardNavigationGestures = false
         ucc.add(self, name: "reader")
         installScript()
+        let t = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.savePosition() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+    }
+
+    // MARK: 阅读位置：每篇读到哪里，下次打开自动滚回去
+
+    /// 当前这篇的记录用的键（打开时的地址）
+    private var positionKey: String?
+    /// 打开时读到的上次位置，页面加载完再滚过去
+    private var restoreRatio: Double?
+    /// 还没滚回去之前不记位置（否则页面刚加载的 0 会把上次的位置盖掉）
+    private var posRestoring = false
+    private static let ratioJS = "(function(){var e=document.scrollingElement||document.documentElement;return e.scrollTop/Math.max(1,e.scrollHeight-window.innerHeight);})()"
+
+    private func beginPosition(_ key: String) {
+        savePosition()
+        positionKey = key
+        restoreRatio = ReaderPositions.shared.ratio(for: key)
+        posRestoring = restoreRatio != nil
+    }
+
+    /// 把当前滚动位置记下来（每几秒一次，换文章 / 回到列表 / 离开阅读页时也记）
+    func savePosition() {
+        guard !posRestoring, article, let key = positionKey,
+              let cur = webView.url, cur.path == URL(string: key)?.path else { return }
+        webView.evaluateJavaScript(Self.ratioJS) { r, _ in
+            guard let v = r as? Double, v.isFinite else { return }
+            MainActor.assumeIsolated { ReaderPositions.shared.set(v, for: key) }
+        }
+    }
+
+    /// 页面加载完：滚到上次读到的位置。页面排版 / 图片还在撑高，隔几次再对一下；用户已经自己往下滚了就不动
+    private func restorePosition() {
+        guard let r = restoreRatio, let key = positionKey else { posRestoring = false; return }
+        let js = "(function(){var e=document.scrollingElement||document.documentElement;if(e.scrollTop<40){window.scrollTo({top:\(r)*Math.max(1,e.scrollHeight-window.innerHeight),behavior:'instant'});}})()"
+        for (i, delay) in [0.5, 1.4, 3.0].enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.positionKey == key else { return }
+                self.webView.evaluateJavaScript(js, completionHandler: nil)
+                if i == 2 { self.restoreRatio = nil; self.posRestoring = false }
+            }
+        }
     }
 
     // MARK: 操作
@@ -292,6 +336,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// `generic`：从订阅（RSS）打开的页面，对任何站点都尝试通用重排
     func open(_ u: URL, generic: Bool = false) {
+        beginPosition(u.absoluteString)
         self.generic = generic
         url = u
         root = nil
@@ -302,6 +347,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
 
     /// 订阅源自带全文：直接加载这段 HTML（`base` 用来解析图片等相对地址），套同一套通用重排
     func openHTML(_ html: String, base: URL) {
+        beginPosition(base.absoluteString)
         generic = true
         url = base
         root = nil
@@ -1028,15 +1074,18 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         updateBack()
         if let u = webView.url { url = u; onLogin = u.host == "u.caixin.com" }
         Task { await refreshLogin() }
+        if posRestoring, let key = positionKey, webView.url?.path == URL(string: key)?.path { restorePosition() }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         loading = false
+        posRestoring = false
         updateBack()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         loading = false
+        posRestoring = false
         updateBack()
     }
 

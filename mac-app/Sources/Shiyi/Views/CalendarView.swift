@@ -878,7 +878,6 @@ private struct CalendarDayPanel: View {
         // 这天正好处在某条横条的中间（开始日 ≤ 这天 < 结束日）：结束那天另有一条，中间这几天在这里列出「进行中」
         let ongoing = model.calBars().filter { $0.start <= day && $0.end > day }
         let empty = b.notes.isEmpty && b.todos.isEmpty && b.daily.isEmpty && sjzItems.isEmpty && ongoing.isEmpty
-        let reads = ReadingLog.shared.entries(on: day)
         return VStack(spacing: 0) {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -902,13 +901,11 @@ private struct CalendarDayPanel: View {
                 }
                 if !model.hasDida && !model.hasIdeashell {
                     Text("填写凭证后显示").foregroundStyle(.tertiary)
-                } else if empty && reads.isEmpty {
+                } else if empty {
                     Text(model.calendarLoading ? "加载中…" : "这天没有记录").foregroundStyle(.secondary).padding(.top, 4)
                 } else {
-                    // 这天读了什么、读了多久：放在最上面当鼓励
-                    if !reads.isEmpty { ReadingDayCard(entries: reads) }
                     // 结审事项、进行中的跨天事项和日记 / 笔记 / 待办排在同一条时间线上
-                    if !empty { DayRiverList(day: b, sjz: sjzItems, ongoing: ongoing) }
+                    DayRiverList(day: b, sjz: sjzItems, ongoing: ongoing)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 16)

@@ -18,10 +18,12 @@ struct ReadingTimerPill: View {
                     ClockText(clock: log.clock)
                 }
             }
+            .lineLimit(1).fixedSize()
             .padding(.horizontal, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .disabled(state == .idle)
         .help(helpText(state))
     }
@@ -51,59 +53,4 @@ struct ReadingTimerPill: View {
     static func todayText(_ s: Int) -> String { s < 60 ? "阅读" : "今日 " + DayMix.focusText(s / 60) }
 
     static func spoken(_ s: Int) -> String { s < 60 ? "不到 1 分钟" : DayMix.focusText(s / 60) }
-}
-
-/// 日历右侧「这一天」里的阅读：什么时候读了什么、读了多久，用来鼓励自己
-struct ReadingDayCard: View {
-    @EnvironmentObject var model: AppModel
-    let entries: [ReadingEntry]
-
-    private static let hm: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
-    var body: some View {
-        let total = entries.reduce(0) { $0 + $1.seconds }
-        let articles = Set(entries.map { $0.link.isEmpty ? $0.id : $0.link }).count
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "book.fill").font(.system(size: 12)).foregroundStyle(DayMix.readingColor)
-                Text("读了 \(articles) 篇 · 共 \(ReadingTimerPill.spoken(total))").font(.system(size: 13, weight: .semibold))
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(entries) { row($0) }
-            }
-        }
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DayMix.readingColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func row(_ e: ReadingEntry) -> some View {
-        let title = e.title.isEmpty ? (e.source.isEmpty ? "未命名文章" : e.source) : e.title
-        return Button {
-            if !e.link.isEmpty { model.openArticle(e.link) }
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(Self.hm.string(from: e.startDate)).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
-                    .frame(width: 38, alignment: .leading)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 12.5)).lineLimit(2).multilineTextAlignment(.leading)
-                    if !e.source.isEmpty && !e.title.isEmpty {
-                        Text(e.source).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 4)
-                Text(e.seconds < 60 ? "<1分" : DayMix.focusText(e.minutes)).font(.system(size: 11, weight: .medium)).monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(e.link.isEmpty ? title : "回到信息页打开这篇文章")
-    }
 }

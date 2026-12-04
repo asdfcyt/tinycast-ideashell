@@ -107,9 +107,12 @@ struct ReadingView: View {
             ReadingLog.shared.setVisible(true)
             consumePendingArticle()
         }
-        .onDisappear { ReadingLog.shared.setVisible(false) }
+        .onDisappear {
+            reader.savePosition()
+            ReadingLog.shared.setVisible(false)
+        }
         // 回到列表（不再显示文章）：这一段阅读记账
-        .onChange(of: nav.webShown) { _, on in if !on { ReadingLog.shared.finish() } }
+        .onChange(of: nav.webShown) { _, on in if !on { reader.savePosition(); ReadingLog.shared.finish() } }
         // 右键菜单里发起的 AI：把助手条打开
         .onChange(of: reader.aiBarTick) { _, _ in showAI = true }
         .onChange(of: model.pendingArticle) { _, _ in consumePendingArticle() }

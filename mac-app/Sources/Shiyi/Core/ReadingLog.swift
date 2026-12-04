@@ -120,8 +120,13 @@ final class ReadingLog: ObservableObject {
 
     // MARK: 查询
 
+    /// 这天的阅读段（含正在读的这一段，卡片会随阅读变高）
     func entries(on day: String) -> [ReadingEntry] {
-        entries.filter { $0.day == day && $0.seconds >= Self.minSeconds }.sorted { $0.startMs < $1.startMs }
+        var list = entries.filter { $0.day == day }
+        if let c = current, c.day == day {
+            if let i = list.firstIndex(where: { $0.id == c.id }) { list[i] = c } else { list.append(c) }
+        }
+        return list.filter { $0.seconds >= Self.minSeconds }.sorted { $0.startMs < $1.startMs }
     }
 
     /// 这天读了多少分钟（含正在读的这一段）
@@ -214,5 +219,41 @@ final class ReadingLog: ObservableObject {
             entries.sort { $0.startMs < $1.startMs }
         }
         if let d = try? JSONEncoder().encode(entries), let s = String(data: d, encoding: .utf8) { LocalStore.write(Self.file, s) }
+    }
+}
+
+/// 每篇文章读到哪里（滚动位置占全文的比例）：下次再打开同一篇，自动滚回去
+@MainActor
+final class ReaderPositions {
+    static let shared = ReaderPositions()
+
+    private struct Store: Codable {
+        var order: [String] = []
+        var map: [String: Double] = [:]
+    }
+
+    private var store = Store()
+    private static let file = "reader-positions.json"
+    private static let cap = 300
+
+    private init() {
+        if let s = LocalStore.read(Self.file), let d = s.data(using: .utf8), let st = try? JSONDecoder().decode(Store.self, from: d) { store = st }
+    }
+
+    func ratio(for key: String) -> Double? { store.map[key] }
+
+    /// 记下位置；还在最开头或已经读到底就当没读，清掉
+    func set(_ ratio: Double, for key: String) {
+        if ratio < 0.02 || ratio > 0.97 {
+            guard store.map[key] != nil else { return }
+            store.map[key] = nil
+            store.order.removeAll { $0 == key }
+        } else {
+            if let old = store.map[key], abs(old - ratio) < 0.005 { return }
+            if store.map[key] == nil { store.order.append(key) }
+            store.map[key] = ratio
+            while store.order.count > Self.cap { store.map[store.order.removeFirst()] = nil }
+        }
+        if let d = try? JSONEncoder().encode(store), let s = String(data: d, encoding: .utf8) { LocalStore.write(Self.file, s) }
     }
 }
