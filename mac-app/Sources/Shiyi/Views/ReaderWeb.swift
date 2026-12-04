@@ -570,10 +570,14 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
       if (window.__syHL) { return; }
       var open = false;
       function post(o) { try { window.webkit.messageHandlers.reader.postMessage(o); } catch (e) {} }
-      var st = document.createElement('style');
-      st.id = 'sy-hl-style';
-      st.textContent = 'mark.sy-hl{background:rgba(255,200,40,.42) !important;color:inherit !important;padding:0 !important;border-radius:2px;cursor:pointer}mark.sy-hl-n{border-bottom:2px solid #e8892b !important}mark.sy-hl-flash{background:rgba(255,150,30,.8) !important}';
-      (document.head || document.documentElement).appendChild(st);
+      // 阅读排版给正文里所有元素都设了 `background:none !important`（选择器带 id，样式表压不过），
+      // 所以高亮用行内样式 + !important
+      function paint(m, note, flash) {
+        m.style.setProperty('background-color', flash ? 'rgba(255,150,30,.8)' : 'rgba(255,200,40,.45)', 'important');
+        m.style.setProperty('border-radius', '2px', 'important');
+        m.style.setProperty('cursor', 'pointer', 'important');
+        m.style.setProperty('border-bottom', note ? '2px solid #e8892b' : 'none', 'important');
+      }
       function root() { return document.querySelector('.sy-root') || document.getElementById('Main_Content_Val') || document.querySelector('article') || document.body; }
       function skip(n) { var p = n.parentElement; return !p || !!p.closest('.sy-tr,.sy-ai,script,style,noscript'); }
       function flat() {
@@ -615,6 +619,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
           var m = document.createElement('mark');
           m.className = 'sy-hl' + (note ? ' sy-hl-n' : '');
           m.setAttribute('data-hl', id);
+          paint(m, note, false);
           try { r.surroundContents(m); if (!first) { first = m; } } catch (err) {}
         }
         return first;
@@ -679,14 +684,14 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         },
         setNote: function (id, has) {
           var ms = marks(id);
-          for (var i = 0; i < ms.length; i++) { ms[i].classList.toggle('sy-hl-n', !!has); }
+          for (var i = 0; i < ms.length; i++) { ms[i].classList.toggle('sy-hl-n', !!has); paint(ms[i], !!has, false); }
         },
         locate: function (id) {
           var ms = marks(id);
           if (!ms.length) { return; }
           ms[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
-          for (var i = 0; i < ms.length; i++) { ms[i].classList.add('sy-hl-flash'); }
-          setTimeout(function () { for (var j = 0; j < ms.length; j++) { ms[j].classList.remove('sy-hl-flash'); } }, 1400);
+          for (var i = 0; i < ms.length; i++) { paint(ms[i], ms[i].classList.contains('sy-hl-n'), true); }
+          setTimeout(function () { for (var j = 0; j < ms.length; j++) { paint(ms[j], ms[j].classList.contains('sy-hl-n'), false); } }, 1400);
         }
       };
     })();
