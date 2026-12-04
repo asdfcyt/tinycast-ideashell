@@ -95,6 +95,8 @@ final class ReadingLog: ObservableObject {
     /// 中间停顿超过这么久，再回来算新的一段（日历上的时间条才不会把停顿也算进去）
     private static let gapLimit = 300.0
     private static let minSeconds = 10
+    /// 同一篇当天累计读满这么久才算读过、才进日历（秒）
+    private static let countSeconds = 90
 
     private init() {
         if let s = LocalStore.read(Self.file), let d = s.data(using: .utf8),
@@ -181,17 +183,37 @@ final class ReadingLog: ObservableObject {
 
     // MARK: 查询
 
+    /// 含正在读的这一段
+    private var merged: [ReadingEntry] {
+        var all = entries
+        if let c = current {
+            if let i = all.firstIndex(where: { $0.id == c.id }) { all[i] = c } else { all.append(c) }
+        }
+        return all
+    }
+
+    /// 同一天里同一篇累计读满 90 秒才算「读过」：随手点开又退出的不进日历 / 统计
+    private func qualified(_ list: [ReadingEntry]) -> [ReadingEntry] {
+        func key(_ e: ReadingEntry) -> String { e.day + "|" + (e.link.isEmpty ? e.title : e.link) }
+        var total: [String: Int] = [:]
+        for e in list { total[key(e), default: 0] += e.seconds }
+        return list.filter { total[key($0), default: 0] >= Self.countSeconds }
+    }
+
+    /// 这篇文章累计读了多少秒（所有天、含正在读的这一段）：判断「读完」用
+    var currentArticleSeconds: Int {
+        guard let c = current else { return 0 }
+        guard !c.link.isEmpty else { return c.seconds }
+        return entries.filter { $0.link == c.link && $0.id != c.id }.reduce(0) { $0 + $1.seconds } + c.seconds
+    }
+
     /// 这天的阅读段（含正在读的这一段，卡片会随阅读变高）
     func entries(on day: String) -> [ReadingEntry] {
-        var list = entries.filter { $0.day == day }
-        if let c = current, c.day == day {
-            if let i = list.firstIndex(where: { $0.id == c.id }) { list[i] = c } else { list.append(c) }
-        }
-        return list.filter { $0.seconds >= Self.minSeconds }.sorted { $0.startMs < $1.startMs }
+        qualified(merged.filter { $0.day == day }).sorted { $0.startMs < $1.startMs }
     }
 
     /// 日历用：这天的阅读按「连着读」合成几块
-    func clusters(on day: String, gapMinutes: Double = 20) -> [ReadingCluster] {
+    func clusters(on day: String, gapMinutes: Double = 5) -> [ReadingCluster] {
         var out: [ReadingCluster] = []
         var group: [ReadingEntry] = []
         func flush() {
@@ -218,16 +240,13 @@ final class ReadingLog: ObservableObject {
 
     /// 这天读了多少分钟（含正在读的这一段）
     func minutes(on day: String) -> Int {
-        var s = entries.filter { $0.day == day }.reduce(0) { $0 + $1.seconds }
-        if let c = current, c.day == day, !entries.contains(where: { $0.id == c.id }) { s += c.seconds }
-        return s / 60
+        entries(on: day).reduce(0) { $0 + $1.seconds } / 60
     }
 
     /// 日历用：每天读了多少分钟（不到 1 分钟的不出现）
     func minutesByDay(_ days: Set<String>) -> [String: Int] {
         var sec: [String: Int] = [:]
-        for e in entries where days.contains(e.day) { sec[e.day, default: 0] += e.seconds }
-        if let c = current, days.contains(c.day), !entries.contains(where: { $0.id == c.id }) { sec[c.day, default: 0] += c.seconds }
+        for e in qualified(merged.filter { days.contains($0.day) }) { sec[e.day, default: 0] += e.seconds }
         return sec.mapValues { $0 / 60 }.filter { $0.value > 0 }
     }
 
@@ -246,11 +265,8 @@ final class ReadingLog: ObservableObject {
         let end = ending ?? Day.today()
         let span = max(days, 1)
         let first = Day.add(end, days: -(span - 1))
-        var all = entries
-        if let c = current {
-            if let i = all.firstIndex(where: { $0.id == c.id }) { all[i] = c } else { all.append(c) }
-        }
-        let list = all.filter { $0.seconds >= Self.minSeconds && $0.day >= first && $0.day <= end }
+        let all = qualified(merged)
+        let list = all.filter { $0.day >= first && $0.day <= end }
 
         var bySec: [String: Int] = [:]
         var bySource: [String: Int] = [:]
@@ -275,7 +291,7 @@ final class ReadingLog: ObservableObject {
         var streak = 0
         var longest = 0
         var run = 0
-        let doneDays = Set(all.filter { $0.seconds >= Self.minSeconds }.reduce(into: [String: Int]()) { $0[$1.day, default: 0] += $1.seconds }.filter { $0.value >= 60 }.keys)
+        let doneDays = Set(all.reduce(into: [String: Int]()) { $0[$1.day, default: 0] += $1.seconds }.filter { $0.value >= 60 }.keys)
         if let firstDay = doneDays.min() {
             let n = Day.diff(firstDay, Day.today())
             for i in 0 ... max(n, 0) {
@@ -336,6 +352,8 @@ final class ReadingLog: ObservableObject {
                                    title: c.title, link: c.link, source: c.source)
             clock.seconds = 0
         }
+        // 刚开始真正计时（打开后一直没在读，比如窗口在后台）：起点落在现在，日历上的块才对得上真实时间
+        if lastCounted == nil, current?.seconds == 0 { current?.startMs = Int64(now.timeIntervalSince1970 * 1000) }
         lastCounted = now
         current?.seconds += 1
         clock.seconds = current?.seconds ?? 0
@@ -380,14 +398,47 @@ final class ReaderPositions: ObservableObject {
     private struct Store: Codable {
         var order: [String] = []
         var map: [String: Double] = [:]
+        /// 读完的文章（按读完的先后）
+        var doneList: [String]?
     }
 
     private var store = Store()
+    private var doneSet = Set<String>()
     private static let file = "reader-positions.json"
     private static let cap = 300
 
     private init() {
         if let s = LocalStore.read(Self.file), let d = s.data(using: .utf8), let st = try? JSONDecoder().decode(Store.self, from: d) { store = st }
+        doneSet = Set(store.doneList ?? [])
+    }
+
+    func isDone(_ key: String) -> Bool { doneSet.contains(key) }
+
+    /// 读完的标准：滚到过结尾，并且累计读的时间不少于按字数估出的最短时间（快速扫过去不算读完）
+    static func needSeconds(chars: Int) -> Int {
+        guard chars > 0 else { return 60 }
+        return min(max(chars / 20, 25), 480)
+    }
+
+    func markDone(_ key: String) {
+        guard doneSet.insert(key).inserted else { return }
+        objectWillChange.send()
+        var list = store.doneList ?? []
+        list.append(key)
+        if list.count > 1500 { for k in list.prefix(list.count - 1500) { doneSet.remove(k) }; list = Array(list.suffix(1500)) }
+        store.doneList = list
+        save()
+    }
+
+    func clearDone(_ key: String) {
+        guard doneSet.remove(key) != nil else { return }
+        objectWillChange.send()
+        store.doneList?.removeAll { $0 == key }
+        save()
+    }
+
+    private func save() {
+        if let d = try? JSONEncoder().encode(store), let s = String(data: d, encoding: .utf8) { LocalStore.write(Self.file, s) }
     }
 
     func ratio(for key: String) -> Double? { store.map[key] }
@@ -406,6 +457,6 @@ final class ReaderPositions: ObservableObject {
             store.map[key] = ratio
             while store.order.count > Self.cap { store.map[store.order.removeFirst()] = nil }
         }
-        if let d = try? JSONEncoder().encode(store), let s = String(data: d, encoding: .utf8) { LocalStore.write(Self.file, s) }
+        save()
     }
 }

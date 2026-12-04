@@ -10,7 +10,7 @@ struct ArticleMenu: View {
     var body: some View {
         let marks = ArticleMarks.shared
         let read = marks.isRead(link)
-        Button(read ? "标为未读" : "标为已读") { marks.setRead(link, !read) }
+        Button(read ? "标为未读" : "标为已读") { marks.setRead(link, !read); if read { ReaderPositions.shared.clearDone(link) } }
         Button(FeedStore.shared.isStarred(link: link) ? "取消星标" : "加星标") {
             FeedStore.shared.toggleExternalStar(title: title, link: link, summary: summary)
         }

@@ -55,13 +55,18 @@ struct ReadingTimerPill: View {
     static func spoken(_ s: Int) -> String { s < 60 ? "不到 1 分钟" : DayMix.focusText(s / 60) }
 }
 
-/// 目录里读到一半的文章：小进度环（读完或还没开始读的不显示）
+/// 目录里的阅读标记：读到一半显示进度环，读完（滚到结尾且读够时间）显示打勾；没读过的不显示
 struct ReadRing: View {
     @ObservedObject private var positions = ReaderPositions.shared
     let key: String
 
     var body: some View {
-        if let r = positions.ratio(for: key) {
+        if positions.isDone(key) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13)).foregroundStyle(Color.green)
+                .frame(width: 13, height: 13)
+                .help("已读完")
+        } else if let r = positions.ratio(for: key) {
             ZStack {
                 Circle().stroke(Color.primary.opacity(0.14), lineWidth: 2)
                 Circle().trim(from: 0, to: CGFloat(r))

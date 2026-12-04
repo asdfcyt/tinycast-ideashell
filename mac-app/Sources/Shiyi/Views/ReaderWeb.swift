@@ -417,11 +417,15 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     private var restoreRatio: Double?
     /// 还没滚回去之前不记位置（否则页面刚加载的 0 会把上次的位置盖掉）
     private var posRestoring = false
-    private static let ratioJS = "(function(){var e=document.scrollingElement||document.documentElement;return e.scrollTop/Math.max(1,e.scrollHeight-window.innerHeight);})()"
+    /// [滚动位置占全文的比例, 正文字数]
+    private static let ratioJS = "(function(){var e=document.scrollingElement||document.documentElement;var r=document.querySelector('.sy-root')||document.body;return [e.scrollTop/Math.max(1,e.scrollHeight-window.innerHeight),((r&&r.innerText)||'').length];})()"
+    /// 这一篇已经滚到过结尾（读完还要再看读的时间够不够）
+    private var reachedEndKey: String?
 
     private func beginPosition(_ key: String) {
         savePosition()
         positionKey = key
+        reachedEndKey = nil
         restoreRatio = ReaderPositions.shared.ratio(for: key)
         posRestoring = restoreRatio != nil
     }
@@ -430,9 +434,20 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     func savePosition() {
         guard !posRestoring, article, let key = positionKey,
               let cur = webView.url, cur.path == URL(string: key)?.path else { return }
-        webView.evaluateJavaScript(Self.ratioJS) { r, _ in
-            guard let v = r as? Double, v.isFinite else { return }
-            MainActor.assumeIsolated { ReaderPositions.shared.set(v, for: key) }
+        webView.evaluateJavaScript(Self.ratioJS) { [weak self] r, _ in
+            guard let a = r as? [NSNumber], a.count == 2, a[0].doubleValue.isFinite else { return }
+            let v = a[0].doubleValue
+            let chars = a[1].intValue
+            MainActor.assumeIsolated {
+                ReaderPositions.shared.set(v, for: key)
+                guard let self else { return }
+                if v >= 0.95 { self.reachedEndKey = key }
+                // 读完 = 滚到过结尾 + 累计读的时间够这篇的长度（扫一眼拖到底不算）
+                if self.reachedEndKey == key, !ReaderPositions.shared.isDone(key),
+                   ReadingLog.shared.currentArticleSeconds >= ReaderPositions.needSeconds(chars: chars) {
+                    ReaderPositions.shared.markDone(key)
+                }
+            }
         }
     }
 
