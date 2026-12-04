@@ -500,7 +500,7 @@ struct HourGridView: View {
         var items: [(kind: Placed.Kind, start: Int, minutes: Int)] = tasks.map { (Placed.Kind.task($0), minutes($0.time ?? ""), blockMinutes) }
         for e in reads {
             let c = Day.cal.dateComponents([.hour, .minute], from: e.start)
-            items.append((Placed.Kind.reading(e), (c.hour ?? 0) * 60 + (c.minute ?? 0), max(e.spanMinutes, 20)))
+            items.append((Placed.Kind.reading(e), (c.hour ?? 0) * 60 + (c.minute ?? 0), max(e.minutes, 1)))
         }
         var ends: [Int] = []
         var out: [Placed] = []
@@ -599,7 +599,7 @@ struct HourGridView: View {
                     Group {
                         switch p.kind {
                         case let .task(t): block(t)
-                        case let .reading(e): readingBlock(e)
+                        case let .reading(e): ReadingBlock(cluster: e)
                         }
                     }
                     .frame(width: max(laneW - 3, 10),
@@ -652,44 +652,6 @@ struct HourGridView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Brand.orange, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .shadow(color: Brand.orange.opacity(0.4), radius: 4, y: 1)
-    }
-
-    /// 阅读卡片：连着读的几段合成一块，落在开始读的时刻，读得越久越高；点一下回到文章（读了好几篇的，右键选）
-    private func readingBlock(_ c: ReadingCluster) -> some View {
-        let hm = Day.cal.dateComponents([.hour, .minute], from: c.start)
-        let time = String(format: "%02d:%02d", hm.hour ?? 0, hm.minute ?? 0)
-        let dur = c.seconds < 60 ? "不到1分" : DayMix.focusText(c.minutes)
-        let single = c.articles.count == 1
-        func name(_ a: ReadingCluster.Article) -> String { a.title.isEmpty ? (a.source.isEmpty ? "阅读" : a.source) : a.title }
-        return VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Image(systemName: "book.fill").font(.system(size: 9))
-                if single {
-                    Text(name(c.articles[0])).font(.system(size: 11, weight: .semibold)).lineLimit(2)
-                } else {
-                    Text("读了 \(c.articles.count) 篇").font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                }
-            }
-            Text(time + " · " + dur).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-            if !single {
-                ForEach(Array(c.articles.enumerated()), id: \.offset) { _, a in
-                    Text(name(a)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-        }
-        .padding(.horizontal, 5).padding(.vertical, 2)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DayMix.readingColor.opacity(0.26), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .foregroundStyle(Color.primary)
-        .clipped()
-        .contentShape(Rectangle())
-        .onTapGesture { if let l = c.articles.last?.link, !l.isEmpty { model.openArticle(l) } }
-        .contextMenu {
-            ForEach(Array(c.articles.enumerated()), id: \.offset) { _, a in
-                Button(name(a)) { if !a.link.isEmpty { model.openArticle(a.link) } }
-            }
-        }
-        .help("\(time) 阅读 \(dur)\n" + c.articles.map(name).joined(separator: "\n"))
     }
 
     private func block(_ t: DidaTask) -> some View {
@@ -864,5 +826,90 @@ private struct CalDailyHover: ViewModifier {
     let noteId: String?
     func body(content: Content) -> some View {
         if let id = noteId { content.calHover(.page(.note(NoteRef(id: id, fallbackTitle: "Daily Note")))) } else { content }
+    }
+}
+
+
+/// 日历里的阅读卡片：连着读的合成一块（间隔不到 20 分钟），高度就是实际读了多久（十几分钟就是十几分钟的高度）；
+/// 鼠标停一下，弹出读了哪些文章、各读了多久；点一下回到文章（读了好几篇的，右键选）
+private struct ReadingBlock: View {
+    @EnvironmentObject private var model: AppModel
+    let cluster: ReadingCluster
+    @State private var hovering = false
+    @State private var showInfo = false
+    @State private var pending: DispatchWorkItem?
+
+    private func name(_ a: ReadingCluster.Article) -> String { a.title.isEmpty ? (a.source.isEmpty ? "阅读" : a.source) : a.title }
+
+    private func clock(_ d: Date) -> String {
+        let c = Day.cal.dateComponents([.hour, .minute], from: d)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
+    private func dur(_ sec: Int) -> String { sec < 60 ? "不到1分" : DayMix.focusText(sec / 60) }
+
+    var body: some View {
+        let c = cluster
+        let single = c.articles.count == 1
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Image(systemName: "book.fill").font(.system(size: 9))
+                Text(single ? name(c.articles[0]) : "读了 \(c.articles.count) 篇")
+                    .font(.system(size: 11, weight: .semibold)).lineLimit(single ? 2 : 1)
+            }
+            Text(clock(c.start) + " · " + dur(c.seconds)).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+        }
+        .padding(.horizontal, 5).padding(.vertical, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DayMix.readingColor.opacity(hovering ? 0.38 : 0.26), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .foregroundStyle(Color.primary)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { if let l = c.articles.last?.link, !l.isEmpty { model.openArticle(l) } }
+        .contextMenu {
+            ForEach(Array(c.articles.enumerated()), id: \.offset) { _, a in
+                Button(name(a)) { if !a.link.isEmpty { model.openArticle(a.link) } }
+            }
+        }
+        // 停一小会儿再弹，鼠标划过不打扰；移开就收
+        .onHover { inside in
+            hovering = inside
+            pending?.cancel()
+            if inside {
+                let w = DispatchWorkItem { showInfo = true }
+                pending = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: w)
+            } else {
+                showInfo = false
+            }
+        }
+        .popover(isPresented: $showInfo, arrowEdge: .trailing) { info }
+    }
+
+    private var info: some View {
+        let c = cluster
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "book.fill").foregroundStyle(DayMix.readingColor)
+                Text("阅读 " + dur(c.seconds)).font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Text(clock(c.start) + " – " + clock(c.end)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Divider()
+            ForEach(Array(c.articles.enumerated()), id: \.offset) { _, a in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name(a)).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
+                        if !a.source.isEmpty { Text(a.source).font(.caption2).foregroundStyle(.tertiary) }
+                    }
+                    Spacer(minLength: 8)
+                    Text(dur(a.seconds)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            Text("点一下回到文章").font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .frame(width: 280, alignment: .leading)
+        .allowsHitTesting(false)
     }
 }

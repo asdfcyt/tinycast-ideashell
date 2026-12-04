@@ -20,7 +20,7 @@ struct ReadingEntry: Codable, Identifiable, Hashable {
 
 /// 日历里的一张阅读卡片：断断续续读的几段（间隔不到 20 分钟）合成一块，一天只有几块，读得越久卡片越高
 struct ReadingCluster: Identifiable {
-    struct Article: Hashable { var title: String; var link: String; var source: String }
+    struct Article: Hashable { var title: String; var link: String; var source: String; var seconds: Int = 0 }
 
     let id: String
     let start: Date
@@ -213,17 +213,20 @@ final class ReadingLog: ObservableObject {
     }
 
     /// 日历用：这天的阅读按「连着读」合成几块
-    func clusters(on day: String, gapMinutes: Double = 5) -> [ReadingCluster] {
+    func clusters(on day: String, gapMinutes: Double = 20) -> [ReadingCluster] {
         var out: [ReadingCluster] = []
         var group: [ReadingEntry] = []
         func flush() {
             guard let first = group.first else { return }
-            var seen = Set<String>()
-            var arts: [ReadingCluster.Article] = []
+            var order: [String] = []
+            var map: [String: ReadingCluster.Article] = [:]
             for e in group {
                 let k = e.link.isEmpty ? e.title : e.link
-                if seen.insert(k).inserted { arts.append(.init(title: e.title, link: e.link, source: e.source)) }
+                if map[k] == nil { order.append(k); map[k] = .init(title: e.title, link: e.link, source: e.source, seconds: 0) }
+                map[k]?.seconds += e.seconds
+                if map[k]?.title.isEmpty == true { map[k]?.title = e.title }
             }
+            let arts = order.compactMap { map[$0] }
             let end = group.map(\.endDate).max() ?? first.endDate
             out.append(ReadingCluster(id: first.id, start: first.startDate, end: end, seconds: group.reduce(0) { $0 + $1.seconds }, articles: arts))
             group = []
