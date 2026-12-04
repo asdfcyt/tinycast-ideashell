@@ -264,7 +264,7 @@ final class ReaderChat: ObservableObject {
         case .explain:
             guard !q.isEmpty else { error = "先在文章里选中要解释的文字"; return }
             display = "解释这段"
-            instruction = "解释用户选中的那段文字：它在说什么、涉及的背景或术语，结合全文语境，控制在 200 字内。"
+            instruction = "用通俗易懂的大白话解释用户选中的那段文字：它在说什么、涉及的背景，专业术语要讲明白，结合全文语境，控制在 200 字内。"
             wait = "正在理解这段文字…"
         case .translate:
             guard !q.isEmpty else { error = "先在文章里选中要翻译的文字"; return }

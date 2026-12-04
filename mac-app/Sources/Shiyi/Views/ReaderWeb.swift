@@ -1318,7 +1318,6 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
             if article {
                 menu.insertItem(.separator(), at: i); i += 1
                 _ = add("AI 解释", "sparkles", #selector(menuAIExplain), at: i); i += 1
-                _ = add("AI 白话讲讲", "text.bubble", #selector(menuAIPlain), at: i); i += 1
                 _ = add("AI 翻译成中文", "character.bubble", #selector(menuAITranslate), at: i); i += 1
                 _ = add("问 AI…", "bubble.left.and.text.bubble.right", #selector(menuAIAsk), at: i); i += 1
             }

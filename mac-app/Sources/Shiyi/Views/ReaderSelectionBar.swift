@@ -6,7 +6,7 @@ struct ReaderSelectionBar: View {
     @ObservedObject var reader: ReaderController
     let rect: ReaderController.SelRect
 
-    private static let size = CGSize(width: 366, height: 34)
+    private static let size = CGSize(width: 305, height: 34)
 
     var body: some View {
         let w = Self.size.width, h = Self.size.height
@@ -22,7 +22,6 @@ struct ReaderSelectionBar: View {
             hlItem("highlighter", "划线", note: false)
             hlItem("square.and.pencil", "批注", note: true)
             item("lightbulb", "解释") { reader.askAI(.explain, quote: reader.selection) }
-            item("text.bubble", "白话") { reader.askAI(.plain, quote: reader.selection) }
             item("character.bubble", "翻译") { reader.askAI(.translate, quote: reader.selection) }
             item("ellipsis.bubble", "追问") { reader.askAI(.ask(""), quote: reader.selection) }
         }
