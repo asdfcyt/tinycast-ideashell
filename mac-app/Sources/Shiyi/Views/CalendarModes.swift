@@ -851,15 +851,31 @@ private struct ReadingBlock: View {
     var body: some View {
         let c = cluster
         let single = c.articles.count == 1
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Image(systemName: "book.fill").font(.system(size: 9))
-                Text(single ? name(c.articles[0]) : "读了 \(c.articles.count) 篇")
-                    .font(.system(size: 11, weight: .semibold)).lineLimit(single ? 2 : 1)
+        GeometryReader { g in
+            let h = g.size.height
+            let title = single ? name(c.articles[0]) : "读了 \(c.articles.count) 篇"
+            let sub = clock(c.start) + " · " + dur(c.seconds)
+            // 卡片越矮，字和图标越小：矮到一行放不下两行字时，合成一行
+            if h < 30 {
+                let fs: CGFloat = h < 20 ? 9 : 10
+                HStack(spacing: 3) {
+                    if h >= 20 { Image(systemName: "book.fill").font(.system(size: fs - 1)) }
+                    Text(title).font(.system(size: fs, weight: .semibold)).lineLimit(1)
+                    Text(dur(c.seconds)).font(.system(size: fs)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).fixedSize()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Image(systemName: "book.fill").font(.system(size: 9))
+                        Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(single && h >= 48 ? 2 : 1)
+                    }
+                    Text(sub).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            Text(clock(c.start) + " · " + dur(c.seconds)).font(.system(size: 10)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
         }
-        .padding(.horizontal, 5).padding(.vertical, 2)
+        .padding(.horizontal, 5).padding(.vertical, 1)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DayMix.readingColor.opacity(hovering ? 0.38 : 0.26), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .foregroundStyle(Color.primary)
