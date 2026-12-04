@@ -1037,6 +1037,7 @@ private struct StickyView: View {
         do {
             if s.kind == "note" {
                 try await model.ideashell.updateNoteBody(s.id, body: text)
+                RecentLog.shared.note(s.id, title: s.title, snippet: String(text.replacingOccurrences(of: "\n", with: " ").trimmed.prefix(120)), edited: true)
                 model.noteCache[s.id] = nil
                 model.invalidateHistory()
                 await model.loadTimeline(silent: true)

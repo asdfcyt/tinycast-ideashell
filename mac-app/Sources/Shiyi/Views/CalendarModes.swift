@@ -521,6 +521,25 @@ struct HourGridView: View {
             }
         }
         .frame(width: Self.railW, height: rowH * 24, alignment: .topLeading)
+        .overlay(alignment: .topLeading) { readingRail(d) }
+    }
+
+    /// 阅读的时段：紧挨着专注条右边的一条暖棕色细条；停着看是读了哪篇
+    private func readingRail(_ d: String) -> some View {
+        let items = ReadingLog.shared.entries(on: d)
+        return ZStack(alignment: .topLeading) {
+            ForEach(items) { e in
+                let c = Day.cal.dateComponents([.hour, .minute], from: e.startDate)
+                let startMin = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                let h = max(CGFloat(e.seconds) / 3600 * rowH, 3)
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(DayMix.readingColor)
+                    .frame(width: 3, height: h)
+                    .offset(x: Self.railW, y: CGFloat(startMin) / 60 * rowH)
+                    .help("\(String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)) · 阅读 \(e.seconds < 60 ? "不到1分" : DayMix.focusText(e.minutes))" + (e.title.isEmpty ? "" : "\n" + e.title))
+            }
+        }
+        .frame(width: Self.railW + 3, height: rowH * 24, alignment: .topLeading)
     }
 
     private func column(_ d: String) -> some View {

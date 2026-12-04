@@ -1,0 +1,218 @@
+import AppKit
+import Foundation
+
+/// 一段阅读：什么时候开始、读了多久、读的哪篇
+struct ReadingEntry: Codable, Identifiable, Hashable {
+    var id: String
+    var startMs: Int64
+    /// 实际在读的秒数（离开页面、切到别的应用、闲置、手动暂停的时间都不算）
+    var seconds: Int
+    var title: String
+    var link: String
+    /// 来源：财新周刊 / 三联周刊 / AI 日报 / 订阅源名字
+    var source: String
+
+    var minutes: Int { seconds / 60 }
+    var startDate: Date { Date(timeIntervalSince1970: Double(startMs) / 1000) }
+    var endDate: Date { startDate.addingTimeInterval(Double(seconds)) }
+    var day: String { Day.string(startDate) }
+}
+
+/// 每秒一次的时钟：只有标题栏上的计时器订阅它，不让整个阅读页每秒重画
+@MainActor
+final class ReadingClock: ObservableObject {
+    @Published fileprivate(set) var seconds = 0
+}
+
+/// 阅读计时：打开一篇文章开始计时，只在「正在读」的时候走——阅读页在前台、应用在前台、最近有操作、没手动暂停。
+/// 记录存在本机（reading-log.json），日历里按天展示读了什么、读了多久。
+@MainActor
+final class ReadingLog: ObservableObject {
+    static let shared = ReadingLog()
+
+    enum State { case idle, reading, paused }
+
+    /// 状态只在开始 / 暂停 / 结束时变，标题栏据此换图标
+    @Published private(set) var state: State = .idle
+    /// 这一篇的标题（打开时可能还不知道，页面加载完再补上）
+    @Published private(set) var currentTitle = ""
+    let clock = ReadingClock()
+
+    private(set) var entries: [ReadingEntry]
+    private var current: ReadingEntry?
+    private var visible = false
+    private var appActive = true
+    private var manualPause = false
+    private var idle = false
+    private var timer: Timer?
+    private var lastCounted: Date?
+    private var sinceSave = 0
+    private static let file = "reading-log.json"
+    /// 超过这么久没有操作就算离开了（秒）
+    private static let idleLimit = 180.0
+    /// 中间停顿超过这么久，再回来算新的一段（日历上的时间条才不会把停顿也算进去）
+    private static let gapLimit = 300.0
+    private static let minSeconds = 10
+
+    private init() {
+        if let s = LocalStore.read(Self.file), let d = s.data(using: .utf8),
+           let list = try? JSONDecoder().decode([ReadingEntry].self, from: d) {
+            entries = list
+        } else {
+            entries = []
+        }
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appActive = true; self?.refreshState() }
+        }
+        nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.appActive = false; self?.commit(); self?.refreshState() }
+        }
+        nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.finish() }
+        }
+    }
+
+    // MARK: 控制
+
+    /// 打开一篇文章。同一篇还在读就接着计，不重新开始
+    func begin(title: String, link: String, source: String) {
+        if let c = current, c.link == link, !link.isEmpty {
+            if !title.isEmpty, c.title.isEmpty { current?.title = title; currentTitle = title }
+            return
+        }
+        finish()
+        current = ReadingEntry(id: UUID().uuidString, startMs: Int64(Date().timeIntervalSince1970 * 1000), seconds: 0,
+                               title: title, link: link, source: source)
+        currentTitle = title
+        manualPause = false
+        lastCounted = nil
+        clock.seconds = 0
+        sinceSave = 0
+        startTimer()
+        refreshState()
+    }
+
+    /// 合上文章（回到列表 / 换来源）：这一段记账
+    func finish() {
+        if let c = current, c.seconds >= Self.minSeconds { upsert(c) }
+        current = nil
+        currentTitle = ""
+        clock.seconds = 0
+        lastCounted = nil
+        timer?.invalidate(); timer = nil
+        refreshState()
+    }
+
+    /// 阅读页出现 / 消失：离开阅读页就暂停，回来接着读
+    func setVisible(_ on: Bool) {
+        visible = on
+        if !on { commit() }
+        refreshState()
+    }
+
+    func togglePause() {
+        guard current != nil else { return }
+        manualPause.toggle()
+        if manualPause { commit() }
+        refreshState()
+    }
+
+    // MARK: 查询
+
+    func entries(on day: String) -> [ReadingEntry] {
+        entries.filter { $0.day == day && $0.seconds >= Self.minSeconds }.sorted { $0.startMs < $1.startMs }
+    }
+
+    /// 这天读了多少分钟（含正在读的这一段）
+    func minutes(on day: String) -> Int {
+        var s = entries.filter { $0.day == day }.reduce(0) { $0 + $1.seconds }
+        if let c = current, c.day == day, !entries.contains(where: { $0.id == c.id }) { s += c.seconds }
+        return s / 60
+    }
+
+    /// 日历用：每天读了多少分钟（不到 1 分钟的不出现）
+    func minutesByDay(_ days: Set<String>) -> [String: Int] {
+        var sec: [String: Int] = [:]
+        for e in entries where days.contains(e.day) { sec[e.day, default: 0] += e.seconds }
+        if let c = current, days.contains(c.day), !entries.contains(where: { $0.id == c.id }) { sec[c.day, default: 0] += c.seconds }
+        return sec.mapValues { $0 / 60 }.filter { $0.value > 0 }
+    }
+
+    /// 今天累计的秒数（含正在读的这一段）
+    var todaySeconds: Int {
+        let today = Day.today()
+        var s = entries.filter { $0.day == today }.reduce(0) { $0 + $1.seconds }
+        if let c = current, c.day == today, !entries.contains(where: { $0.id == c.id }) { s += c.seconds }
+        return s
+    }
+
+    var isOpen: Bool { current != nil }
+
+    // MARK: 计时
+
+    private var shouldCount: Bool { current != nil && visible && appActive && !manualPause && !idle }
+
+    private func refreshState() {
+        let s: State = current == nil ? .idle : (shouldCount ? .reading : .paused)
+        if s != state { state = s }
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func tick() {
+        guard current != nil else { return }
+        let before = idle
+        idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > Self.idleLimit
+        if idle != before { refreshState() }
+        guard shouldCount else { return }
+        let now = Date()
+        // 停了很久再回来：上一段结账，这篇文章另起一段（时间条落在真正读的时刻）
+        if let last = lastCounted, now.timeIntervalSince(last) > Self.gapLimit, let c = current {
+            if c.seconds >= Self.minSeconds { upsert(c) }
+            current = ReadingEntry(id: UUID().uuidString, startMs: Int64(now.timeIntervalSince1970 * 1000), seconds: 0,
+                                   title: c.title, link: c.link, source: c.source)
+            clock.seconds = 0
+        }
+        lastCounted = now
+        current?.seconds += 1
+        clock.seconds = current?.seconds ?? 0
+        if current?.title.isEmpty == true, let t = Self.pageTitle() {
+            current?.title = t
+            currentTitle = t
+        }
+        sinceSave += 1
+        if sinceSave >= 15 { commit() }
+    }
+
+    /// 打开时没带标题的（AI 日报里的原文链接）：用页面标题补上
+    private static func pageTitle() -> String? {
+        guard let t = ReaderController.shared.webView.title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
+              t != "about:blank" else { return nil }
+        return t.replacingOccurrences(of: "最新财新周刊｜", with: "")
+    }
+
+    /// 把正在读的这一段先存一份（崩溃 / 强退也不丢）
+    private func commit() {
+        sinceSave = 0
+        if let c = current, c.seconds >= Self.minSeconds { upsert(c) }
+    }
+
+    private func upsert(_ e: ReadingEntry) {
+        if let i = entries.lastIndex(where: { $0.id == e.id }) {
+            if entries[i] == e { return }
+            entries[i] = e
+        } else {
+            entries.append(e)
+            entries.sort { $0.startMs < $1.startMs }
+        }
+        if let d = try? JSONEncoder().encode(entries), let s = String(data: d, encoding: .utf8) { LocalStore.write(Self.file, s) }
+    }
+}

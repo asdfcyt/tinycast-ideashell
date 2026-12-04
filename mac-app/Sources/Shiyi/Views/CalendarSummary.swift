@@ -13,9 +13,10 @@ struct CalRangeSummary {
     var sjz = 0
     var focusMin = 0
     var stickyMin = 0
+    var readMin = 0
     var busiest: String?
 
-    var isEmpty: Bool { todoTotal + daily + notes + sjz + focusMin + stickyMin == 0 }
+    var isEmpty: Bool { todoTotal + daily + notes + sjz + focusMin + stickyMin + readMin == 0 }
 }
 
 extension AppModel {
@@ -37,6 +38,7 @@ extension AppModel {
         for e in FocusLedger.shared.items where want.contains(e.day) {
             if e.isSticky { s.stickyMin += e.minutes } else { s.focusMin += e.minutes }
         }
+        s.readMin = ReadingLog.shared.minutesByDay(want).values.reduce(0, +)
         let mixes = calMixes(days: days)
         s.busiest = mixes.filter { $0.value.total > 0 }.max { $0.value.total < $1.value.total }?.key
         return s
@@ -106,6 +108,7 @@ struct CalRangeSummaryBar: View {
         if s.daily > 0 { out.append(Item(id: "daily", name: "日记", short: "日记", value: "\(s.daily)", color: DayMix.dailyColor)) }
         if s.focusMin > 0 { out.append(Item(id: "focus", name: "专注", short: "专注", value: DayMix.focusText(s.focusMin), color: DayMix.focusColor)) }
         if s.stickyMin > 0 { out.append(Item(id: "work", name: "结审工作", short: "工作", value: DayMix.focusText(s.stickyMin), color: DayMix.sjzWorkColor)) }
+        if s.readMin > 0 { out.append(Item(id: "read", name: "阅读", short: "阅读", value: DayMix.focusText(s.readMin), color: DayMix.readingColor)) }
         if s.sjz > 0 { out.append(Item(id: "sjz", name: "结审", short: "结审", value: "\(s.sjz)", color: Color.teal)) }
         if s.notes > 0 { out.append(Item(id: "notes", name: "笔记", short: "笔记", value: "\(s.notes)", color: DayMix.noteColor)) }
         if let b = s.busiest { out.append(Item(id: "busy", name: "最忙", short: "最忙", value: busyText(b), color: Brand.orange)) }

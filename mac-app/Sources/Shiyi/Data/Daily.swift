@@ -218,6 +218,7 @@ final class DailyService: @unchecked Sendable {
             if let hit = notes.first(where: { dateRE.first(in: $0.title)?.group(0) == date }) {
                 let detail = try await api.noteFull(hit.id)
                 try await api.updateNoteBody(hit.id, body: DailyFormat.appendEntry(old: detail.content, text: text, stamp: stamp), images: images)
+                await MainActor.run { RecentLog.shared.daily(date: date, text: text, noteId: hit.id) }
                 return
             }
         }
@@ -228,6 +229,7 @@ final class DailyService: @unchecked Sendable {
                 ?? RX("[a-f0-9]{32}", multiline: false, ignoreCase: true).first(in: result)?.group(0)
         }
         try await api.createNote(title: date, body: DailyFormat.formatEntry(text, stamp: stamp), tags: ["daily-note"], folderId: folderId, inlineTags: false, images: images)
+        await MainActor.run { RecentLog.shared.daily(date: date, text: text, noteId: nil) }
     }
 
     /// 删除 [date] 那天 Daily Note 里的一条日记；返回是否真的删掉了

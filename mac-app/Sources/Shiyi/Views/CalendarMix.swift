@@ -36,6 +36,8 @@ struct DayMix: Equatable {
     static let noteColor = Color.primary.opacity(0.85)
     static let sjzWorkColor = Color(red: 0.40, green: 0.42, blue: 0.86)
     static let focusColor = Color(red: 0.90, green: 0.36, blue: 0.36)
+    /// 阅读：纸张的暖棕色
+    static let readingColor = Color(red: 0.66, green: 0.47, blue: 0.28)
 
     /// 图例：一天里可能有的全部类型（不管这个月有没有）
     static var legend: [(name: String, color: Color)] {
@@ -45,10 +47,10 @@ struct DayMix: Equatable {
                     .replacingOccurrences(of: "疑点", with: "").replacingOccurrences(of: "工作", with: "").replacingOccurrences(of: "更新", with: ""),
                  SjzCalItem.color(for: k))
             }
-            + [("专注", focusColor)]
+            + [("专注", focusColor), ("阅读", readingColor)]
     }
 
-    static func make(daily: Int = 0, tasks: Int, notes: Int, sjz: [SjzCalItem], focusMin: Int, stickyMin: Int = 0) -> DayMix {
+    static func make(daily: Int = 0, tasks: Int, notes: Int, sjz: [SjzCalItem], focusMin: Int, stickyMin: Int = 0, readMin: Int = 0) -> DayMix {
         var m = DayMix()
         if daily > 0 { m.parts.append(Part(key: "daily", name: "日记", color: dailyColor, weight: Double(daily), text: "\(daily) 日记", short: "\(daily)")) }
         if tasks > 0 { m.parts.append(Part(key: "task", name: "待办", color: taskColor, weight: Double(tasks), text: "\(tasks) 待办", short: "\(tasks)")) }
@@ -63,6 +65,10 @@ struct DayMix: Equatable {
         if stickyMin > 0 {
             m.parts.append(Part(key: "sjzwork", name: "结审工作", color: sjzWorkColor, weight: min(Double(stickyMin) / 30, 6),
                                 text: "结审工作 " + focusText(stickyMin), short: focusText(stickyMin)))
+        }
+        if readMin > 0 {
+            m.parts.append(Part(key: "reading", name: "阅读", color: readingColor, weight: min(Double(readMin) / 30, 6),
+                                text: "阅读 " + focusText(readMin), short: focusText(readMin)))
         }
         return m
     }
@@ -106,6 +112,7 @@ extension AppModel {
             guard want.contains(d) else { continue }
             if e.isSticky { sticky[d, default: 0] += e.minutes } else { focus[d, default: 0] += e.minutes }
         }
+        let reading = ReadingLog.shared.minutesByDay(want)
         let cached = daily.cachedDays()
         var out: [String: DayMix] = [:]
         for d in days {
@@ -114,7 +121,7 @@ extension AppModel {
             let dailyN = dd?.entries.count ?? 0
             let notes = calPlainNotes(on: d).count
             let m = DayMix.make(daily: dailyN, tasks: taskN[d] ?? 0, notes: notes, sjz: sjz[d] ?? [],
-                                focusMin: focus[d] ?? 0, stickyMin: sticky[d] ?? 0)
+                                focusMin: focus[d] ?? 0, stickyMin: sticky[d] ?? 0, readMin: reading[d] ?? 0)
             if !m.isEmpty { out[d] = m }
         }
         // 热力档位：把有内容的日子按活跃度（构成权重合计）的四分位分成 4 档

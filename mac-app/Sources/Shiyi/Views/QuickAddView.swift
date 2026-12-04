@@ -130,7 +130,20 @@ struct QuickAddView: View {
     }
     /// 「全部」里每个来源最多列几条（免得某一个来源把别的挤到下面看不见）；单选某个分类时全列
     private static let perSourceCap = 8
+    /// 没写关键词，或切到「最近」：列最近编辑过的内容，不发搜索请求；写了关键词时只在最近的里面筛
+    private var recentMode: Bool { searchActive && ((searchQuery ?? "").isEmpty || searchFilter == .recent) }
+    /// 最近的内容（按关键词筛过，还没按分类筛）
+    private var recentBase: [SearchItem] {
+        let terms = UniversalSearch.terms(searchQuery ?? "")
+        let all = model.recentItems()
+        guard !terms.isEmpty else { return all }
+        return all.filter { it in
+            let hay = (it.title + " " + it.snippet).lowercased()
+            return terms.allSatisfy { hay.contains($0) }
+        }
+    }
     private var searchVisible: [SearchItem] {
+        if recentMode { return recentBase.filter { searchFilter.matches($0) } }
         if searchFilter != .all { return search.items.filter { searchFilter.matches($0) } }
         var counts: [SearchItem.Source: Int] = [:]
         var out: [SearchItem] = []
@@ -140,7 +153,7 @@ struct QuickAddView: View {
         }
         return out
     }
-    private var searchHidden: Int { searchFilter == .all ? max(search.items.count - searchVisible.count, 0) : 0 }
+    private var searchHidden: Int { searchFilter == .all && !recentMode ? max(search.items.count - searchVisible.count, 0) : 0 }
 
     private var analysis: CaptureAnalysis { CaptureParser.analyze(text, sjz: model.hasSjz, agents: agentTargets, light: override == .agent) }
     /// 自动识别的类型：贴了图片又没写前缀，按「笔记」处理（图片作为附件）；没连闪念贝壳才退到结审「证据」。
@@ -212,6 +225,7 @@ struct QuickAddView: View {
             if let q = searchQuery {
                 QuickSearchResults(engine: search, query: q, visible: searchVisible, filter: $searchFilter, selection: $searchSel,
                                    compact: compact, hidden: searchHidden,
+                                   recents: recentMode ? recentBase : [], recentMode: recentMode,
                                    onOpen: { openSearchResult($0, inSjz: $1) })
                     .padding(.horizontal, compact ? 12 : 18).padding(.top, 8)
             }
@@ -275,7 +289,7 @@ struct QuickAddView: View {
         .onChange(of: searchSel) { _, i in
             if searchTouched, searchVisible.indices.contains(i) { searchSelID = searchVisible[i].id }
         }
-        .onChange(of: searchFilter) { _, _ in searchSel = 0; searchTouched = false; searchSelID = nil }
+        .onChange(of: searchFilter) { _, _ in searchSel = 0; searchTouched = false; searchSelID = nil; triggerSearch() }
         // 语音听写（麦克风按钮，或输入窗开着时按语音快捷键）：说的话追加到输入框，可以直接说「证据，…」「想法，…」带类型口令
         .onChange(of: model.quickAddInsert) { _, new in
             guard !new.isEmpty, record == nil else { return }
@@ -824,6 +838,18 @@ struct QuickAddView: View {
                 }
                 .buttonStyle(.plain)
             }
+            // 最近：直接看最近编辑 / 打开过的笔记、待办、日记（也可以输入 sz）
+            Button { searchOn = true; searchFilter = .recent; focusTick += 1 } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 10))
+                    Text("最近")
+                }
+                .font(.caption).foregroundStyle(Brand.orangeDeep)
+                .padding(.horizontal, 9).padding(.vertical, 3)
+                .background(Brand.orange.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("最近编辑 / 打开过的内容（输入 sz 也行）")
             Spacer(minLength: 0)
             if !compact {
                 Text("⇥ 切换类型").font(.caption2).foregroundStyle(.tertiary)
@@ -844,6 +870,7 @@ struct QuickAddView: View {
             if note == nil, record == nil {
                 Divider()
                 Button { searchOn = true; override = nil } label: { Label("搜索（ss）", systemImage: "magnifyingglass") }
+                Button { searchOn = true; searchFilter = .recent; override = nil } label: { Label("最近（sz）", systemImage: "clock.arrow.circlepath") }
             }
             if override != nil || sticky != nil {
                 Divider()
@@ -1178,7 +1205,7 @@ struct QuickAddView: View {
     // MARK: - 全能搜索
 
     private func triggerSearch() {
-        guard let q = searchQuery else { search.reset(); searchSel = 0; searchTouched = false; searchSelID = nil; return }
+        guard let q = searchQuery, searchFilter != .recent else { search.reset(); searchSel = 0; searchTouched = false; searchSelID = nil; return }
         searchSel = 0
         searchTouched = false
         searchSelID = nil
@@ -1231,6 +1258,7 @@ struct QuickAddView: View {
 
     private var searchPlaceholder: String {
         switch searchFilter {
+        case .recent: return "筛选最近编辑的内容…（留空直接看）"
         case .all: return "搜索" + [model.hasSjz ? "结审" : nil, model.hasIdeashell ? "笔记" : nil, "待办", model.hasIdeashell ? "日记" : nil].compactMap { $0 }.joined(separator: "、") + "…"
         case .sjz: return "搜索结审（任务、文书、取证单、线索、法规）…"
         case .note: return "搜索闪念贝壳笔记…"

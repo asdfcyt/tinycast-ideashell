@@ -31,11 +31,18 @@ struct FeedsSidebar: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(list.prefix(300)) { row($0) }
+                    // 切到别的选项卡再回来：滚回上次读到的那篇
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                ForEach(list.prefix(300)) { row($0).id($0.id) }
+                            }
+                            .padding(.horizontal, 4).padding(.vertical, 8)
                         }
-                        .padding(.horizontal, 4).padding(.vertical, 8)
+                        .onAppear {
+                            guard let pick, list.contains(where: { $0.id == pick }) else { return }
+                            DispatchQueue.main.async { proxy.scrollTo(pick, anchor: .center) }
+                        }
                     }
                 }
             }

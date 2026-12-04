@@ -59,6 +59,7 @@ extension AppModel {
         }
         if calendarTasks[task.id] != nil { calendarTasks[task.id] = n }
         invalidateHistory()
+        RecentLog.shared.task(n, edited: true)
         showNotice("已修改")
         if SyncQueue.handles(task) {
             // 本机已经改好，进同步队列，稍后和别的改动一起批量发

@@ -527,6 +527,7 @@ final class AppModel: ObservableObject {
         if let c = noteCache[id] { return c }
         let d = try await ideashell.noteFull(id)
         noteCache[id] = d
+        RecentLog.shared.fill(noteId: id, title: d.title, snippet: String((d.summary ?? d.content).replacingOccurrences(of: "\n", with: " ").trimmed.prefix(120)))
         return d
     }
 
@@ -538,6 +539,7 @@ final class AppModel: ObservableObject {
         // 日历里（年视图除外）：选中并弹出预览浮窗（和空格预览一样，可拖动、缩放，空格 / Esc 关闭，回车转到完整页面）
         if section == .calendar && calendarMode != .year {
             calendarDraft = nil
+            RecentLog.shared.task(task, edited: false)
             calPane.select(.task(task), entry: nil)
             QuickPreviewWindow.shared.show(.task(task), model: self)
         } else {
@@ -553,6 +555,10 @@ final class AppModel: ObservableObject {
 
     /// 弹出页面。已经在显示同一页就不重复叠一层（双击会连续触发两次）
     func present(_ page: SheetPage) {
+        switch page {
+        case let .note(r): RecentLog.shared.note(r.id, title: r.fallbackTitle ?? noteCache[r.id]?.title ?? "", edited: false)
+        case let .task(t): RecentLog.shared.task(t, edited: false)
+        }
         if let last = sheetStack.last {
             if last == page { return }
             if case let .note(a) = last, case let .note(b) = page, a.id == b.id { return }

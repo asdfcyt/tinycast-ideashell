@@ -32,6 +32,21 @@ enum ReadingSource: String, CaseIterable {
     }
 }
 
+/// 信息页的浏览位置（选中的文章、右边是不是正在读、助手条是否展开…）：
+/// 放在这里而不是页面的 @State，切到别的选项卡再回来，读到哪篇、读到哪里都还在。
+@MainActor
+final class ReadingNav: ObservableObject {
+    static let shared = ReadingNav()
+    @Published var feedPick: String?
+    @Published var todayPick: String?
+    @Published var selected: String?
+    @Published var showAI = false
+    /// 右边是不是正显示内嵌浏览器（不是的话显示占位 / AIHOT 的原生内容）
+    @Published var webShown = false
+    @Published var aiTab: AIHotTab = .daily
+    @Published var aiPick: AIHotItem?
+}
+
 /// 阅读：三个来源。
 /// 财新周刊 / 三联生活周刊：左边是入口，右边是内嵌浏览器——用你自己的账号登录后读全文（财新另有重排版）；
 /// AI 日报：AIHOT 的公开接口，原生渲染日报和精选，原文再到浏览器里打开。
@@ -43,19 +58,20 @@ struct ReadingView: View {
     @ObservedObject private var feeds = FeedStore.shared
     @ObservedObject private var marks = ArticleMarks.shared
     @ObservedObject private var icons = MagazineIcons.shared
-    @State private var feedPick: String?
+    @ObservedObject private var nav = ReadingNav.shared
     @ObservedObject private var todayStore = TodayStore.shared
-    @State private var todayPick: String?
     @State private var showAddFeed = false
     @ObservedObject private var reader = ReaderController.shared
     @AppStorage("reader.source") private var sourceRaw = ReadingSource.caixin.rawValue
-    @State private var selected: String?
     @State private var showTypography = false
-    @State private var showAI = false
-    /// 右边是不是正显示内嵌浏览器（不是的话显示占位 / AIHOT 的原生内容）
-    @State private var webShown = false
-    @State private var aiTab: AIHotTab = .daily
-    @State private var aiPick: AIHotItem?
+
+    private var feedPick: String? { get { nav.feedPick } nonmutating set { nav.feedPick = newValue } }
+    private var todayPick: String? { get { nav.todayPick } nonmutating set { nav.todayPick = newValue } }
+    private var selected: String? { get { nav.selected } nonmutating set { nav.selected = newValue } }
+    private var showAI: Bool { get { nav.showAI } nonmutating set { nav.showAI = newValue } }
+    private var webShown: Bool { get { nav.webShown } nonmutating set { nav.webShown = newValue } }
+    private var aiTab: AIHotTab { nav.aiTab }
+    private var aiPick: AIHotItem? { nav.aiPick }
 
     private var source: ReadingSource { ReadingSource(rawValue: sourceRaw) ?? .caixin }
 
@@ -64,11 +80,11 @@ struct ReadingView: View {
             VStack(spacing: 0) {
                 switch source {
                 case .caixin: sidebar
-                case .aihot: AIHotSidebar(store: aihot, tab: $aiTab, pick: $aiPick)
+                case .aihot: AIHotSidebar(store: aihot, tab: $nav.aiTab, pick: $nav.aiPick)
                 case .lifeweek: lifeweekSidebar
-                case .feeds: FeedsSidebar(store: feeds, pick: $feedPick, showAdd: $showAddFeed)
-                case .today: TodaySidebar(store: todayStore, pick: $todayPick, onDigest: { webShown = false })
-                case .starred: FeedsSidebar(store: feeds, pick: $feedPick, showAdd: $showAddFeed, scope: .starred)
+                case .feeds: FeedsSidebar(store: feeds, pick: $nav.feedPick, showAdd: $showAddFeed)
+                case .today: TodaySidebar(store: todayStore, pick: $nav.todayPick, onDigest: { webShown = false })
+                case .starred: FeedsSidebar(store: feeds, pick: $nav.feedPick, showAdd: $showAddFeed, scope: .starred)
                 }
             }
             .frame(width: 292)
@@ -87,7 +103,13 @@ struct ReadingView: View {
             await reader.refreshLogin()
         }
         .task { await icons.refresh() }
-        .onAppear { consumePendingArticle() }
+        .onAppear {
+            ReadingLog.shared.setVisible(true)
+            consumePendingArticle()
+        }
+        .onDisappear { ReadingLog.shared.setVisible(false) }
+        // 回到列表（不再显示文章）：这一段阅读记账
+        .onChange(of: nav.webShown) { _, on in if !on { ReadingLog.shared.finish() } }
         // 右键菜单里发起的 AI：把助手条打开
         .onChange(of: reader.aiBarTick) { _, _ in showAI = true }
         .onChange(of: model.pendingArticle) { _, _ in consumePendingArticle() }
@@ -114,7 +136,8 @@ struct ReadingView: View {
             case .rss:
                 if let it = feeds.item(e.raw) { openFeedItem(it, original: false) }
             case .web:
-                if let u = URL(string: e.raw) { openWeb(u) }   // 财新 / 三联 / AIHOT 各用自己的专用排版
+                let group = todayStore.groups.first { $0.entries.contains { $0.id == id } }?.name ?? ""
+                if let u = URL(string: e.raw) { openWeb(u, title: e.title, source: group) }   // 财新 / 三联 / AIHOT 各用自己的专用排版
             }
         }
         .sheet(isPresented: $showAddFeed) {
@@ -137,15 +160,18 @@ struct ReadingView: View {
             } else if lifeweek.sections.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(lifeweek.sections) { sec in
-                            Text(sec.name).font(.caption.weight(.bold)).foregroundStyle(Brand.orange)
-                                .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
-                            ForEach(sec.articles) { a in lifeweekRow(a) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(lifeweek.sections) { sec in
+                                Text(sec.name).font(.caption.weight(.bold)).foregroundStyle(Brand.orange)
+                                    .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
+                                ForEach(sec.articles) { a in lifeweekRow(a).id("lw\(a.id)") }
+                            }
                         }
+                        .padding(.horizontal, 4).padding(.bottom, 12)
                     }
-                    .padding(.horizontal, 4).padding(.bottom, 12)
+                    .onAppear { restoreScroll(proxy) }
                 }
             }
             HStack(spacing: 6) {
@@ -204,7 +230,7 @@ struct ReadingView: View {
         let done = marks.isRead(a.url)
         return Button {
             selected = "lw\(a.id)"
-            openWeb(a.url)
+            openWeb(a.url, title: a.title, source: "三联周刊")
         } label: {
             Text(a.title).font(.system(size: 13.5, weight: .medium)).lineLimit(2)
                 .foregroundStyle(done && !on ? Color.secondary : Color.primary)
@@ -223,7 +249,7 @@ struct ReadingView: View {
 
     private func openLifeweekLogin() {
         // 官网的登录在页面右上角「登录/注册」；手机版登录是另一套会话，读不了官网文章，所以走官网首页
-        openWeb(URL(string: "https://www.lifeweek.com.cn/")!)
+        openWeb(URL(string: "https://www.lifeweek.com.cn/")!, track: false)
         AppModel.current?.showNotice("在页面右上角点「登录/注册」，登录后再点左边目录里的文章")
     }
 
@@ -235,6 +261,7 @@ struct ReadingView: View {
             reader.open(u, generic: true)
         }
         webShown = true
+        ReadingLog.shared.begin(title: it.title, link: it.link, source: feeds.source(it.feed)?.title ?? "订阅")
     }
 
     /// 从「稍后读」待办跳回来：切到文章所在的来源、选中它在列表里的位置，再用平时的排版打开
@@ -271,15 +298,24 @@ struct ReadingView: View {
                 } else {
                     reader.open(u, generic: true)
                     webShown = true
+                    ReadingLog.shared.begin(title: "", link: link, source: "")
                 }
             }
         }
     }
 
-    private func openWeb(_ u: URL) {
+    /// `track`：是不是算「阅读」（登录页之类不算，不计时）
+    /// 切到别的选项卡再回来：目录滚回上次读到的那篇
+    private func restoreScroll(_ proxy: ScrollViewProxy) {
+        guard let id = selected else { return }
+        DispatchQueue.main.async { proxy.scrollTo(id, anchor: .center) }
+    }
+
+    private func openWeb(_ u: URL, title: String = "", source: String = "", track: Bool = true) {
         marks.markRead(u.absoluteString)
         reader.open(u)
         webShown = true
+        if track { ReadingLog.shared.begin(title: title, link: u.absoluteString, source: source.isEmpty ? self.source.title : source) }
     }
 
     // MARK: 左：期号 + 目录
@@ -297,15 +333,18 @@ struct ReadingView: View {
             } else if store.sections.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(store.sections) { s in
-                            Text(s.name).font(.caption.weight(.bold)).foregroundStyle(Brand.orange)
-                                .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
-                            ForEach(s.articles) { a in row(a) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(store.sections) { s in
+                                Text(s.name).font(.caption.weight(.bold)).foregroundStyle(Brand.orange)
+                                    .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 4)
+                                ForEach(s.articles) { a in row(a).id(a.id) }
+                            }
                         }
+                        .padding(.horizontal, 4).padding(.bottom, 12)
                     }
-                    .padding(.horizontal, 4).padding(.bottom, 12)
+                    .onAppear { restoreScroll(proxy) }
                 }
             }
             account.padding(.horizontal, 14).padding(.vertical, 9)
@@ -387,13 +426,14 @@ struct ReadingView: View {
         store.markRead(a)
         reader.open(a.url)
         webShown = true
+        ReadingLog.shared.begin(title: a.title, link: a.id, source: "财新周刊")
     }
 
     // MARK: 右：阅读
 
     @ViewBuilder private var detail: some View {
         if source == .aihot && !webShown {
-            AIHotDetail(store: aihot, tab: aiTab, pick: aiPick, open: openWeb)
+            AIHotDetail(store: aihot, tab: aiTab, pick: aiPick, open: { openWeb($0, source: "AI 日报") })
         } else if source == .today && !webShown {
             TodayDigestView(store: todayStore) { todayPick = $0 }
         } else if (source == .feeds || source == .starred) && !webShown {
@@ -419,7 +459,7 @@ struct ReadingView: View {
                     // AI 助手：正文右下角的悬浮圆钮，点开后向左展开成输入胶囊
                     .overlay(alignment: .bottomTrailing) {
                         if reader.article {
-                            ReaderAIBar(reader: reader, open: $showAI)
+                            ReaderAIBar(reader: reader, open: $nav.showAI)
                                 .transition(.opacity)
                         }
                     }
@@ -493,6 +533,8 @@ struct ReadingView: View {
                 toolButton("safari", "在浏览器中打开") { reader.openInBrowser() }
             }
         }
+        // 阅读计时器：在刷新按钮左边
+        ToolbarItem(placement: .primaryAction) { ReadingTimerPill() }
     }
 
     private func toolButton(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
