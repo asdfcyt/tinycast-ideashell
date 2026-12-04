@@ -473,7 +473,7 @@ struct QuickAddView: View {
 
     /// 开启结审后，示例里带上线索 / 想法 / 证据 / 法规前缀
     private var exampleList: [String] {
-        if model.hasSjz { return compact ? ["想法 …", "证据 …", "ss …"] : ["想法 …", "证据 …", "线索 …", "审待办 …", "ss …"] }
+        if model.hasSjz { return compact ? ["想法 …", "证据 …", "ss …"] : ["想法 …", "证据 …", "线索 …", "ss …"] }
         return agentOn ? ["#读书 一句话想法", "@\(DispatchTarget.available[0].title) …", "ss …"] : ["#读书 一句话想法", "ss …"]
     }
 
@@ -845,6 +845,7 @@ struct QuickAddView: View {
                     Text("最近")
                 }
                 .font(.caption).foregroundStyle(Brand.orangeDeep)
+                .lineLimit(1).fixedSize()
                 .padding(.horizontal, 9).padding(.vertical, 3)
                 .background(Brand.orange.opacity(0.14), in: Capsule())
             }
