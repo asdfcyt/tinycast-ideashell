@@ -5,6 +5,8 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.ViewConfiguration
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
@@ -40,6 +42,46 @@ internal class TearColumn(private val svc: VoiceCapsuleService) : LinearLayout(s
         removeCallbacks(longPress)
     }
 
+    /**
+     * 每一个触摸事件都先经过这里（不管里面的按钮有没有把事件「占住」）：手指抬起 / 取消 / 挪动超过一小段就取消长按。
+     * 以前只在 [onInterceptTouchEvent] 里取消，而点底部的印章（朗读 / 存笔记 / 复制）时，横向滑动条会禁止外层拦截，
+     * 抬起事件到不了这里，长按的计时没被取消，半秒多之后就莫名其妙弹出「判错了」反馈。
+     */
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> if (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop) removeCallbacks(longPress)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> removeCallbacks(longPress)
+        }
+        return super.dispatchTouchEvent(e)
+    }
+
+    /** 里面的控件（按住追问的药丸、横向滑动条）要独占这次触摸：那就不是在长按卡片，取消长按 */
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (disallowIntercept) removeCallbacks(longPress)
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
+    /** 手指落在一个有点击处理的控件（按钮、可点的条目）上：这是在点它，不是在长按卡片 */
+    private fun onClickableChild(rawX: Float, rawY: Float): Boolean {
+        var v: View = this
+        val loc = IntArray(2)
+        while (v is ViewGroup) {
+            var hit: View? = null
+            for (i in v.childCount - 1 downTo 0) {
+                val c = v.getChildAt(i)
+                if (c.visibility != View.VISIBLE) continue
+                c.getLocationOnScreen(loc)
+                if (rawX >= loc[0] && rawX < loc[0] + c.width && rawY >= loc[1] && rawY < loc[1] + c.height) {
+                    hit = c
+                    break
+                }
+            }
+            v = hit ?: return false
+            if (v.hasOnClickListeners()) return true
+        }
+        return false
+    }
+
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -47,7 +89,7 @@ internal class TearColumn(private val svc: VoiceCapsuleService) : LinearLayout(s
                 velocity = 0f; dragging = false; longFired = false
                 eligible = svc.canTearFrom(e.rawX, e.rawY)
                 removeCallbacks(longPress)
-                if (svc.canReportNow()) postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong() + 150)
+                if (svc.canReportNow() && !onClickableChild(e.rawX, e.rawY)) postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong() + 250)
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = e.rawX - downX

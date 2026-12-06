@@ -132,6 +132,8 @@ class VoiceInputController(
     private val history: VoiceHistory? = null,
     /** 本机声纹：设置里开着且已录入你的声音，识别前先比对，不像你就不识别；null 不比对 */
     private val voicePrint: com.carpe.ideashell.data.asr.VoicePrint? = null,
+    /** 本机指令：一句话明确是在「操作手机」（打开应用 / 手电筒 / 音量……）就在这里认出来，不整理、不联网，直接交给界面执行；null = 不启用 */
+    private val localMatch: ((String) -> com.carpe.ideashell.core.voice.LocalCall?)? = null,
     private val onError: (String) -> Unit,
     private val onResult: (VoiceResult) -> Unit,
 ) {
@@ -385,12 +387,28 @@ class VoiceInputController(
     }
 
     /** 拿到原话之后：（可选）AI 整理 → [onResult]，并把整理结果记进历史 */
+    /**
+     * 在回执卡片上「追问」时由悬浮窗置为 true：这句话一定是接着上一轮聊的，直接交给助手（它什么工具都有，能办事也能答），
+     * 不再先让大模型分类——否则「那明天呢」「详细说说」这种短句可能被当成待办 / 笔记存下来，还多等一次调用。下一句自动复位。
+     */
+    @Volatile
+    var forceAnswer: Boolean = false
+
     private suspend fun deliver(raw: String, heardNote: String?, historyId: String?) {
+        val forced = forceAnswer
+        forceAnswer = false
         // 「长录音」口令：不用再交给大模型整理，直接交出去换成闪念贝壳的录音
         if (VoiceIntents.isLongRecordCommand(raw)) {
             if (historyId != null) history?.update(historyId, summary = "口令：长录音", error = "", kinds = "cmd:long_record")
             VoiceSession.add(raw, "执行指令：长录音")
             onResult(VoiceResult(raw, raw, emptyList(), heardNote, command = VoiceCmd.LONG_RECORD))
+            return
+        }
+        // 本机指令（「打开微信」「手电筒打开」「音量调大」）：规则认得出就直接办，不经过大模型，没网也行
+        localMatch?.invoke(raw)?.let { call ->
+            if (historyId != null) history?.update(historyId, summary = "本机指令：${call.label} ${call.detail}".trim(), error = "", kinds = "local:${call.tool}")
+            VoiceSession.add(raw, "执行：${call.label} ${call.detail}".trim())
+            onResult(VoiceResult(raw, raw, emptyList(), heardNote, local = call))
             return
         }
         val hot = lexicon.hotwordsFor(extraHotwords())
@@ -399,7 +417,7 @@ class VoiceInputController(
         var intents: List<VoiceIntent> = emptyList()
         var polishError: String? = null
         // 没填大模型 Key 就静默用本地规则；填了但失败，提示一句并退回原始转写
-        if (settings.current.voicePolish && llm.configured && VoiceIntents.isObviousAssistantRequest(raw, skillNames())) {
+        if (llm.configured && (forced || settings.current.voicePolish && VoiceIntents.isObviousAssistantRequest(raw, skillNames()))) {
             // 一眼就是对助手的指令 / 提问：跳过分类，直接交给助手（省一次大模型调用）
             intents = listOf(VoiceIntent(CaptureKind.DAILY, raw, null, null, null, emptyList(), 0, answer = true))
         } else if (settings.current.voicePolish && llm.configured) {

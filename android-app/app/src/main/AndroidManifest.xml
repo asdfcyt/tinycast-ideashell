@@ -122,6 +122,15 @@
             </intent-filter>
         </activity>
 
+        <!-- 拾忆自己的 AI 对话窗口：独立的应用窗口（自己的任务，最近任务里单独一张卡），语音回执上的「放大」进这里 -->
+        <activity
+            android:name=".ui.assistant.AssistantChatActivity"
+            android:exported="false"
+            android:launchMode="standard"
+            android:taskAffinity="com.carpe.ideashell.chat"
+            android:theme="@style/Theme.Ideashell"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- 「语音记一条」的透明跳板：磁贴 / 桌面快捷方式进这里，有权限就开悬浮录音胶囊，没有就退回快记面板 -->
         <activity
             android:name=".system.VoiceCapsuleActivity"

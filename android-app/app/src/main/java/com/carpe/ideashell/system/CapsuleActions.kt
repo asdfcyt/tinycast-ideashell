@@ -3,11 +3,17 @@ package com.carpe.ideashell.system
 import com.carpe.ideashell.IdeashellApp
 import com.carpe.ideashell.core.parse.CaptureKind
 import com.carpe.ideashell.core.voice.TodoOp
+import com.carpe.ideashell.core.voice.VoiceIntent
 import com.carpe.ideashell.core.voice.VoiceResult
+import com.carpe.ideashell.core.voice.LocalCall
+import com.carpe.ideashell.data.voice.ActionUndo
+import com.carpe.ideashell.data.voice.AssistantTools
+import com.carpe.ideashell.data.voice.LocalCommands
 import com.carpe.ideashell.data.voice.VoiceAgent
 import com.carpe.ideashell.data.voice.VoiceSearch
 import com.carpe.ideashell.data.voice.VoiceSession
 import com.carpe.ideashell.ui.capture.voiceIntentBody
+import kotlinx.coroutines.launch
 import com.carpe.ideashell.ui.capture.voiceIntentSchedule
 
 /** 语音胶囊的「动作」：把识别结果整理成草稿、保存草稿、跑语音助手，不碰界面（结果通过返回值 / 小胶囊显示）。 */
@@ -29,10 +35,14 @@ internal fun VoiceCapsuleService.editSummary(draft: CapsuleDraft): String {
 /** 跑一次语音助手回答；失败也返回一条能显示的文字，不抛异常。回答放进「最近对话」，下一句追问能接上 */
 internal suspend fun VoiceCapsuleService.answerOf(container: com.carpe.ideashell.AppContainer, question: String, raw: String): VoiceSearch.Result = try {
     // 流式：回答边生成边显示（单纯的回答是侧边卡片原地填充，夹着待办要确认时先显示在「正在整理」小胶囊里）
+    // 在回执上追问：上下文用这张回执自己的对话（不受「最近对话」5 分钟过期、只留 3 轮的限制，放了很久再追问也接得上）
+    val thread = activeThread()?.takeIf { it.pending != null }
+    val context = thread?.let { threadContext(it.turnLog) } ?: VoiceSession.format(VoiceSession.recent().filter { it.raw != raw })
     val a = VoiceAgent.answer(
-        container, question, VoiceSession.format(VoiceSession.recent().filter { it.raw != raw }),
+        container, question, context,
         onPartial = { postPartial(it) },
         onProgress = { postProgress(it) },
+        prefetch = speculative.take(raw),
     )
     VoiceSession.attach(raw, "回答：" + a.text)
     VoiceSearch.Result(a.text, a.hits, "", isAnswer = true, actions = a.actions, steps = a.steps, heard = question, suggest = a.suggest)
@@ -40,6 +50,55 @@ internal suspend fun VoiceCapsuleService.answerOf(container: com.carpe.ideashell
     throw e
 } catch (e: Exception) {
     VoiceSearch.Result("没能回答：" + (e.message ?: "未知错误"), emptyList(), "", isAnswer = true)
+}
+
+/** 回执上之前的对话（问、答交替；最近 4 轮，每条截一截），没有就是 null */
+private fun threadContext(log: List<String>): String? {
+    val pairs = log.chunked(2).filter { it.size == 2 && it[1].isNotBlank() }.takeLast(4)
+    if (pairs.isEmpty()) return null
+    return "这张回执上之前的对话（越靠后越新，现在的问题是接着它问的）：\n" +
+        pairs.joinToString("\n") { "· 我问：${it[0].take(120)}\n  你答：${it[1].take(700)}" }
+}
+
+/**
+ * 本机指令（见 [LocalCommands]）：不经过大模型，直接在本机把手机上的事办了（打开应用 / 手电筒 / 音量……）。
+ * 办成了：小胶囊显示结果（能撤销的带「撤销」）；没办成（缺权限 / 找不到）：红色提示；在回执上接着追问时，结果续打在回执末尾。
+ */
+internal fun VoiceCapsuleService.runLocal(raw: String, call: LocalCall) {
+    resultJob = scope.launch {
+        val container = (application as IdeashellApp).container
+        val acts = mutableListOf<String>()
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val out = try {
+            AssistantTools.run(container, call.tool, call.args, acts)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "出错：" + (e.message ?: e.javaClass.simpleName)
+        }
+        val ms = android.os.SystemClock.uptimeMillis() - t0
+        if (stopping) return@launch
+        VoiceSession.attach(raw, "回答：$out")
+        val ok = LocalCommands.succeeded(out)
+        if (!ok) {
+            // 本机规则只是猜（比如房间名没对上设备）：猜错了就交给大模型，让它去查设备目录再办
+            if (call.fallbackToAi && container.llm.configured && !stopping) {
+                onResult(VoiceResult(raw, raw, listOf(VoiceIntent(CaptureKind.DAILY, raw, null, null, null, emptyList(), 0, answer = true)), null))
+                return@launch
+            }
+            showMessage(out, error = true, durationMs = 6000L)
+            return@launch
+        }
+        // 在回执上追问：结果续打在回执末尾
+        if (activeThread()?.pending != null) {
+            showResults(VoiceSearch.Result(out, emptyList(), "", isAnswer = true, actions = acts, steps = listOf(VoiceSearch.Step(call.label, call.detail, ms)), heard = raw))
+            return@launch
+        }
+        val undo: (suspend () -> Result<String>)? = if (acts.isEmpty()) null else ({
+            Result.success(acts.reversed().map { ActionUndo.undo(container, it) }.joinToString("\n"))
+        })
+        showSaved(listOf(CapsuleSaved(call.label, out, undo)), null)
+    }
 }
 
 internal suspend fun VoiceCapsuleService.buildDrafts(result: VoiceResult): List<CapsuleDraft> {

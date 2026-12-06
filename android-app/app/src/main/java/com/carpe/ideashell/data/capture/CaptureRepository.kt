@@ -55,6 +55,8 @@ class CaptureRepository(
         appendToLast: Boolean = false,
         /** 保存后多久才真正同步（期间可以撤回 / 改）；默认是 [UNDO_WINDOW_MS]，熄屏 / 锁屏录音用更长的 [HEADLESS_HOLD_MS] */
         holdMs: Long = UNDO_WINDOW_MS,
+        /** 待办的备注（写进滴答任务备注；只对待办有效） */
+        note: String? = null,
     ): SubmitReceipt? {
         if (images.isNotEmpty()) {
             // 带图片：一律存为笔记（待办和 Daily Note 都装不下图片）；文字可以为空
@@ -88,7 +90,9 @@ class CaptureRepository(
             return enqueue(base.copy(appendToLast = true, detail = detail), holdMs)
         }
         val plan = CapturePlanner.plan(input, override, folders.folders.value, schedule = schedule) ?: return null
-        return enqueue(entityOf(plan, origin), holdMs)
+        val entity = entityOf(plan, origin)
+        val todoNote = note?.trim().orEmpty()
+        return enqueue(if (plan.kind == CaptureKind.TODO && todoNote.isNotEmpty()) entity.copy(todoNote = todoNote) else entity, holdMs)
     }
 
     /** 这条记录还没开始同步（还能撤回 / 修改） */

@@ -250,6 +250,22 @@ object DeviceControl {
 
     // ───────────────────────── 打开应用 / 系统设置页 ─────────────────────────
 
+    /**
+     * 手机上有没有这个应用（本机语音指令判断「打开 X」是不是真的在说应用用）：名字完全一致的优先，其次应用名里包含这几个字的（至少 2 个字，取名字最短的）；
+     * 比 [openApp] 严：不做「你说的话里包含应用名」的反向匹配，免得「打开小米音箱」这类被错当成某个应用。返回应用的显示名，没有返回 null。
+     */
+    fun findApp(context: Context, name: String): String? {
+        val n = name.trim()
+        if (n.isEmpty()) return null
+        val pm = context.packageManager
+        val labels = runCatching {
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .map { it.loadLabel(pm).toString() }.distinct()
+        }.getOrDefault(emptyList())
+        return labels.firstOrNull { it.equals(n, ignoreCase = true) }
+            ?: if (n.length >= 2) labels.filter { it.contains(n, ignoreCase = true) }.minByOrNull { it.length } else null
+    }
+
     /** 按名字打开应用：名字完全一致的优先，其次包含这几个字的（取名字最短的那个） */
     fun openApp(context: Context, name: String): String {
         val n = name.trim()

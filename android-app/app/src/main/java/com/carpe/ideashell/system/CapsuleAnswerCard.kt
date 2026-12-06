@@ -427,6 +427,12 @@ internal class AnswerCardViews(
     /** 正在填充的容器：第一问是 [inner]，追问是它自己那一段 */
     var target: LinearLayout = inner
 
+    /** 第一问的原话（「放大」进 AI 对话时带上） */
+    var firstQuestion = ""
+
+    /** 这张回执上的对话，问、答、问、答……交替存放，「放大」时整个带进 AI 对话窗口 */
+    val turnLog = ArrayList<String>()
+
     /** 回执编号（第一问出结果时才定下来）、问了几轮 */
     var receiptNo = ""
     var turns = 0
@@ -501,16 +507,19 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
     val status = text("", 11f, color = subColor()).apply {
         visibility = View.GONE
         maxLines = 1
-        maxWidth = dp(130)
+        maxWidth = dp(104)
         ellipsize = TextUtils.TruncateAt.END
         setPadding(dp(8), 0, 0, 0)
     }
     head.addView(status)
     head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
     val pin = iconButton(R.drawable.rc_pin, "钉住卡片，不自动消失", subColor())
-    head.addView(pin, LinearLayout.LayoutParams(dp(36), dp(36)))
+    head.addView(pin, LinearLayout.LayoutParams(dp(32), dp(36)))
+    // 放大：把这段对话带进闪念贝壳的 AI 对话窗口接着聊（卡片填好之后 [expandToAi] 才有内容可带）
+    val expand = iconButton(R.drawable.rc_expand, "放大，进入 AI 对话窗口", subColor())
+    head.addView(expand, LinearLayout.LayoutParams(dp(32), dp(36)))
     val close = iconButton(R.drawable.rc_close, "关闭", subColor())
-    head.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
+    head.addView(close, LinearLayout.LayoutParams(dp(32), dp(36)))
     card.addView(head, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     // 抬头下面的点线
     card.addView(
@@ -561,6 +570,7 @@ private fun VoiceCapsuleService.attachCard(isAnswer: Boolean, streaming: Boolean
         handler.removeCallbacksAndMessages(null)
         if (!views.pinned && !views.streaming) handler.postDelayed({ dismissWithSlide() }, 10_000L)
     }
+    expand.setOnClickListener { expandToAi(views) }
     close.setOnClickListener {
         // 还在生成就连这次回答一起放弃（别再白白办事 / 耗额度）
         if (views.streaming) resultJob?.cancel()
@@ -994,6 +1004,7 @@ internal fun VoiceCapsuleService.submitFollowUp(text: String) {
     v.footer.visibility = View.GONE
     v.perf.visibility = View.GONE
     v.hint.visibility = View.GONE
+    controller.forceAnswer = true
     controller.submitText(text)
 }
 
@@ -1034,6 +1045,19 @@ private fun VoiceCapsuleService.addChips(v: AnswerCardViews, suggest: List<Strin
     box.addView(scroller, LinearLayout.LayoutParams(dp(ANSWER_INNER_DP), LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
     v.inner.addView(box)
     v.chips = box
+}
+
+/**
+ * 「放大」：把这张回执上的整段对话（第一问 + 回答 + 追问）带进拾忆自己的 AI 对话窗口（独立的应用窗口，不去闪念贝壳），接着往下聊。
+ */
+internal fun VoiceCapsuleService.expandToAi(v: AnswerCardViews) {
+    if (v.turnLog.none { it.isNotBlank() }) {
+        showMessage("回答还没出来，等一下再放大", error = false)
+        return
+    }
+    val intent = com.carpe.ideashell.ui.assistant.AssistantChatActivity.intent(this, v.turnLog.toList())
+    val ok = runCatching { startActivity(intent) }.isSuccess
+    if (ok) dismissWithSlide() else showMessage("没能打开 AI 对话窗口", error = true)
 }
 
 private fun plainOf(res: VoiceSearch.Result): String =
@@ -1140,13 +1164,21 @@ internal fun VoiceCapsuleService.showAnswerCard(res: VoiceSearch.Result) {
         container = pt.answer
         pt.live.visibility = View.GONE
         v.plainParts += "追问：" + pt.q.text + "\n" + plainOf(res)
+        if (!res.text.startsWith("没能回答")) {
+            v.turnLog += pt.q.text.toString()
+            v.turnLog += res.text
+        }
         v.status.text = "No." + v.receiptNo + " · 第" + v.turns + "问"
         v.status.typeface = Typeface.MONOSPACE
         v.status.visibility = View.VISIBLE
     } else {
         container = v.inner
+        v.firstQuestion = lastRaw.orEmpty().ifBlank { res.heard }
         v.plainParts.clear()
         v.plainParts += plainOf(res)
+        v.turnLog.clear()
+        v.turnLog += v.firstQuestion
+        v.turnLog += res.text
         v.chip.text = if (res.isAnswer) "助手" else "搜索结果"
         // 回执时间（等宽小字）
         v.receiptNo = if (res.isAnswer) nextReceiptNo() else ""

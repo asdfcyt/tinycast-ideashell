@@ -140,10 +140,10 @@ class CaptureProcessor(
     private suspend fun sendTodo(item: CaptureEntity): String {
         if (!credentials.didaToken.isNullOrBlank()) {
             val repeat = item.repeatRule?.takeIf { it.isNotBlank() && item.todoDate != null }
-            dida.createTask(item.body, item.todoDate, item.todoTime, priority = item.effectivePriority(), repeatFlag = repeat)
+            dida.createTask(item.body, item.todoDate, item.todoTime, priority = item.effectivePriority(), repeatFlag = repeat, content = item.todoNote.ifBlank { null })
             runCatching { onTodoCreated() }
             val label = repeat?.let { RepeatRule.parse(it)?.label() }
-            return "已建到滴答清单" + if (label != null) " · 重复：$label" else ""
+            return "已建到滴答清单" + (if (label != null) " · 重复：$label" else "") + (if (item.todoNote.isNotBlank()) " · 含备注" else "")
         }
         val content = when (item.effectivePriority()) {
             5 -> "${item.body} !重要"

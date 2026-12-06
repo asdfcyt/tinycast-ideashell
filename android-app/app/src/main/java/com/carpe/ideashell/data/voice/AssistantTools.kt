@@ -107,11 +107,12 @@ internal object AssistantTools {
         ),
         VoiceAgent.tool(
             "create_todo",
-            "新建一条待办。普通的「提醒我……」系统会直接处理，不用它；只有内容来自你读到的通知 / 屏幕、需要你整理后再记（「把这条消息提醒我回复」「这个取件码明天提醒我去取」）时才用。content 写成一句脱离通知也能照着办的完整待办：含对象和要点；快递 / 取餐类必须带上取件点（驿站 / 柜机 + 地址）和取件码，多个包裹合并成一条逐个列出；通知里没有的信息不要编。date yyyy-MM-dd 和 time HH:mm 可选，没说时间就不填。",
+            "新建一条待办。普通的「提醒我……」系统会直接处理，不用它；只有内容来自你读到的通知 / 屏幕、需要你整理后再记（「把这条消息提醒我回复」「这个取件码明天提醒我去取」）时才用。content 写成一句脱离通知也能照着办的完整待办：含对象和要点；快递 / 取餐类必须带上取件点（驿站 / 柜机 + 地址）和取件码，多个包裹合并成一条逐个列出；通知里没有的信息不要编。date yyyy-MM-dd 和 time HH:mm 可选，没说时间就不填。note 是写进这条待办「备注」的详细信息（标题写不下的都放这里）：取件码 / 取件点 / 柜号、验证码以外的订单号、屏幕或通知里读到的关键原文、联系人和电话、地址、链接、注意事项……一条一行，信息要完整照抄，不要编；只有用户明说「备注」或来源里确实有这类细节时才写，没有就不填。",
             props = {
-                putJsonObject("content") { put("type", "string") }
+                putJsonObject("content") { put("type", "string"); put("description", "待办标题，一句话") }
                 putJsonObject("date") { put("type", "string") }
                 putJsonObject("time") { put("type", "string") }
+                putJsonObject("note") { put("type", "string"); put("description", "写进待办备注的详细信息，多行用换行分隔，可不填") }
             },
             required = listOf("content"),
         ),
@@ -627,9 +628,16 @@ internal object AssistantTools {
             }
             else -> null
         }
-        container.captures.submitText(content, CaptureKind.TODO, "voice", schedule = schedule) ?: return "没能记成待办"
+        val note = args.arg("note")
+        container.captures.submitText(content, CaptureKind.TODO, "voice", schedule = schedule, note = note) ?: return "没能记成待办"
         val whenText = schedule?.let { " · ${it.date.monthValue}月${it.date.dayOfMonth}日" + (it.time?.let { t -> " %02d:%02d".format(t.hour, t.minute) } ?: "") }.orEmpty()
-        return "已记成待办：${content.take(40)}$whenText"
+        // 没连接滴答时待办建在闪念贝壳里，那边没有备注栏：如实告诉模型，别让它说「备注已写入」
+        val noteText = when {
+            note == null -> ""
+            container.credentials.didaToken.isNullOrBlank() -> "（没连接滴答清单，备注没法写入，只记了标题）"
+            else -> "（备注已写入：" + note.replace('\n', ' ').take(40) + "）"
+        }
+        return "已记成待办：${content.take(40)}$whenText$noteText"
     }
 
     private suspend fun createNote(container: AppContainer, args: JsonObject): String {

@@ -62,6 +62,12 @@ class SpeechOut(
         speakNow(text, onError = { toast(it) })
     }
 
+    /** 听清了、答案还没出来：先应一声「好的，在查」（只在开了「语音回答」时念，答案出来会自动打断它） */
+    fun ack(text: String) {
+        if (!settings.current.speakReply) return
+        speakNow(text, onError = {})
+    }
+
     /** 不管开关，用当前设置的声音念一段（设置里的「试听」）；[onDone] 在念完 / 出错后回调（主线程） */
     fun preview(text: String, onDone: () -> Unit = {}) {
         speakNow(text, onError = { toast(it) }, onDone = onDone)

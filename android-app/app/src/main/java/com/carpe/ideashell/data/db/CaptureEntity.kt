@@ -47,6 +47,8 @@ data class CaptureEntity(
     val repeatRule: String? = null,
     /** 笔记：同步时追加到上一篇快记笔记的末尾，而不是新建（上一篇不在了就新建） */
     @ColumnInfo(defaultValue = "0") val appendToLast: Boolean = false,
+    /** 待办：写进滴答任务「备注」的内容（取件码、屏幕上读到的细节等）；没有备注为空串 */
+    @ColumnInfo(defaultValue = "") val todoNote: String = "",
 )
 
 /** 实际写给滴答的优先级 */

@@ -80,6 +80,13 @@ class PlaceContext(private val context: Context, http: OkHttpClient) {
         return "${p.area}（大致位置，${ageText(age)}定位）"
     }
 
+    /** 缓存里的「省 市 区」（12 小时内的）；不等定位，没有就是 null */
+    fun cachedArea(): String? {
+        if (level() == 0) return null
+        val p = last ?: return null
+        return p.area.takeIf { System.currentTimeMillis() - p.at <= 12 * 3_600_000L && it.isNotBlank() }
+    }
+
     /** 助手工具 get_location 的结果：带街道，必要时先刷新 */
     suspend fun describe(): String {
         if (level() == 0) return "没有定位权限：到 设置 → 语音助手 → 位置 授权后才能知道你在哪。也可以直接告诉我你所在的城市。"

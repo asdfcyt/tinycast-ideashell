@@ -95,6 +95,7 @@ class VoiceCapsuleService : Service() {
 
     /** 录音胶囊里「已听到」的一行字（边说边识别出来的前几段）和它当前显示的内容 */
     internal var liveText: TextView? = null
+    internal val speculative by lazy { com.carpe.ideashell.data.voice.Speculative((application as IdeashellApp).container, scope) }
     internal var liveShown = ""
 
     /** 「正在整理」胶囊里的文字：回答生成时边生成边显示 */
@@ -395,6 +396,7 @@ class VoiceCapsuleService : Service() {
             skillNames = { container.assistantSkills.names() },
             history = container.voiceHistory,
             voicePrint = container.voicePrint,
+            localMatch = { raw -> com.carpe.ideashell.data.voice.LocalCommands.match(applicationContext, raw, container.assistantSkills.names(), container.homeAssistant.configured) },
             onError = { showMessage(it, error = true) },
             onResult = { result -> onResult(result) },
         ).also { voice = it }
@@ -440,7 +442,9 @@ class VoiceCapsuleService : Service() {
         }
         // 新一轮录音开始：别让上一段语音回答还在响（也免得被麦克风录进去）
         (application as IdeashellApp).container.speech.stop()
+        speculative.reset()
         val controller = ensureController()
+        controller.forceAnswer = inCard
         holdMode = hold
         stopping = false
         drafts.clear()
@@ -485,6 +489,8 @@ class VoiceCapsuleService : Service() {
         val live = v.partial
         if (live != liveShown) {
             liveShown = live
+            // 边说边预判：前几段听出来是纯联网查询，就先把搜索发出去
+            speculative.onPartial(live)
             liveText?.let { tv ->
                 if (live.isBlank()) {
                     tv.visibility = View.GONE
@@ -522,6 +528,10 @@ class VoiceCapsuleService : Service() {
         }
     }
 
+    /** 应一声：动手办的事说「好的，马上办」，查东西 / 问问题说「好的，在查」 */
+    private fun ackFor(raw: String): String =
+        if (Regex("^(帮我|请|麻烦)?(把|给我|设|设置|定|提醒|记|新建|添加|加|删|取消|改|推迟|完成|开|关|打开|关闭|调)").containsMatchIn(raw.trim())) "好的，马上办" else "好的，在查"
+
     internal fun onResult(result: VoiceResult) {
         // 说了指令（长录音 / 新建笔记 / 打开 AI）：丢掉这段，直接去闪念贝壳执行
         val command = result.command
@@ -535,6 +545,17 @@ class VoiceCapsuleService : Service() {
             } else {
                 showMessage("没能打开闪念贝壳（${command.label}）", error = true)
             }
+            return
+        }
+        // 本机指令：不整理、不联网，直接办
+        val local = result.local
+        if (local != null) {
+            if (stopping) return
+            lastRaw = result.raw
+            lastKinds = "local:${local.tool}"
+            lastFollowUp = activeThread()?.pending != null
+            setPendingQuestion(result.raw)
+            runLocal(result.raw, local)
             return
         }
         lastRaw = result.raw
@@ -559,6 +580,8 @@ class VoiceCapsuleService : Service() {
             if (answers.isNotEmpty() && !headless && !stopping) {
                 // 单纯的提问 / 指令：滑出一张回答卡片，文字边生成边填；夹着待办要确认的，先用小胶囊显示
                 if (rest.isEmpty()) beginAnswerCard() else setProcessingText("正在思考…")
+                // 先应一声，不让人对着安静的手机干等（开了「语音回答」才念）
+                (application as IdeashellApp).container.speech.ack(ackFor(result.raw))
             }
             for (a in answers) found += answerOf((application as IdeashellApp).container, a.content, result.raw)
             val queryText = found.joinToString("\n") { it.text }

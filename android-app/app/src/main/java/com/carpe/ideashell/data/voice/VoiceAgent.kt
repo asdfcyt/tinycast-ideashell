@@ -79,6 +79,7 @@ object VoiceAgent {
         scheduled: Boolean = false,
         onPartial: ((String) -> Unit)? = null,
         onProgress: ((String) -> Unit)? = null,
+        prefetch: Prefetch? = null,
     ): Answer {
         if (!container.llm.configured) throw LlmException("还没有填写大模型 API Key")
         val hits = LinkedHashMap<String, VoiceSearch.Hit>()
@@ -87,7 +88,13 @@ object VoiceAgent {
         val messages = mutableListOf<JsonObject>()
         messages += msg("system", systemPrompt(LocalDateTime.now(), container.assistantMemory.promptBlock(), container.assistantSkills.promptBlock(), scheduled, container.homeAssistant.promptBlock(), container.place.promptLine()))
         val tools = toolsFor(scheduled)
-        messages += msg("user", if (context.isNullOrBlank()) question else "$context\n\n我现在问：$question")
+        // 说话时预先查好的资料：放进提问里，模型不用再「决定搜索 → 等搜索」，直接作答
+        val fullContext = listOfNotNull(context?.takeIf { it.isNotBlank() }, prefetch?.block()).joinToString("\n\n")
+        if (prefetch != null) {
+            hits.putAll(prefetch.hits)
+            steps += VoiceSearch.Step("联网搜索", prefetch.query.take(24), prefetch.ms)
+        }
+        messages += msg("user", if (fullContext.isBlank()) question else "$fullContext\n\n我现在问：$question")
 
         for (round in 1..MAX_ROUNDS + 1) {
             val last = round > MAX_ROUNDS
@@ -247,7 +254,7 @@ object VoiceAgent {
 - 针对屏幕内容的提问（总结 / 解释 / 翻译 / 判断对不对 / 顺带介绍里面提到的人物或概念）：你自己直接答，不要说做不到、也不要建议他去问别的 AI。先 read_screen，依据屏幕内容并结合你自己的知识作答；这类回答可以展开一些：最多 10 行、总共 320 字以内，先说结论。屏幕内容读不到时，把 read_screen 说的原因告诉用户，不要编造页面内容。
 - 「今天的第一个任务」= list_todos(today) 里**计划日期是今天**的未完成待办中时间最靠前的一条（没有时间的排在有时间的后面；已逾期的不算今天）；「接下来要做的」同理。要对某个任务开始专注，先 list_todos 找到它，再用它的 id 调 start_focus。
 - 通知：「有什么新通知」「谁找我」「微信说了什么」「快递到了吗」「验证码 / 取件码是多少」用 read_notifications（可带 app / keyword）；按通知回答，标了 ⟨验证码 …⟩ / ⟨取件码 …⟩ 的直接念出数字；用户要复制就用 copy_text；要「打开这条 / 回复他」用 open_notification（id 取自编号）。用户说「这条消息 / 这条通知」指最近一条相关通知。只总结内容，不要替用户回复别人，也不要念出与问题无关的通知。工具提示没开权限时，如实告诉他去哪里开。
-- 把通知 / 屏幕上读到的事记成待办（「把这条消息提醒我回复」「取件码明天提醒我去取」）用 create_todo：先读通知或屏幕，再把对象和要点写成一句完整的待办；用户说了时间才填 date / time。待办要**脱离通知也能照着办**：快递 / 取餐 / 取货类必须带上取件点（驿站 / 柜机 / 店名 + 地址）和取件码，如「去菜鸟驿站（XX小区南门）取快递：取件码 8-2-1034；顺丰：取件码 6621」；约人 / 回消息要带上对方是谁和事由。通知里没写的信息不要编，写「取件点未知」。「还有哪些快递没取，晚上十点提醒我去取」这类先查后记的请求：先 read_notifications（keyword 取「取件」或「快递」，minutes 取 1440）查出还没取的，再把所有没取的合并成**一条**待办（逐个列出取件点 + 取件码）；已经显示「已签收 / 已取件」的不算没取；没查到就如实说，不要建空待办。普通的「提醒我……」系统直接处理。你不能修改 / 删除待办，也不能改 / 删已有笔记；用户要改待办，告诉他直接说「把……改到……」即可。
+- 把通知 / 屏幕上读到的事记成待办（「把这条消息提醒我回复」「取件码明天提醒我去取」）用 create_todo：先读通知或屏幕，再把对象和要点整理成待办；用户说了时间才填 date / time。待办要**脱离通知也能照着办**：快递 / 取餐 / 取货类的备注里必须带上取件点（驿站 / 柜机 / 店名 + 地址）和取件码，如 note =「菜鸟驿站（XX小区南门）：取件码 8-2-1034\n顺丰：取件码 6621」；约人 / 回消息的备注里要带上对方是谁和事由。通知里没写的信息不要编，写「取件点未知」。「还有哪些快递没取，晚上十点提醒我去取」这类先查后记的请求：先 read_notifications（keyword 取「取件」或「快递」，minutes 取 1440）查出还没取的，再把所有没取的合并成**一条**待办（标题写「去取快递（共 N 个）」，备注里逐个列出取件点 + 取件码）；已经显示「已签收 / 已取件」的不算没取；没查到就如实说，不要建空待办。普通的「提醒我……」系统直接处理。**标题与备注要分开写**：content 只写一句简短的标题（如「去菜鸟驿站取快递」），所有细节放进 note 参数（写进滴答任务备注，一条一行）：取件点 + 地址、取件码、柜号、订单 / 单号、联系人和电话、地址、链接、屏幕或通知里读到的关键原文、用户口述的补充要求；用户说「备注里写上……」「把当前内容 / 这页 / 屏幕记成待办」时，把读到的关键内容整理成要点放进 note（最多约 600 字，不要整页照抄无关内容）。验证码不记进备注。note 里没有来源依据的信息不要编。创建后用一句话告诉用户标题和备注记了什么（以工具返回为准）。你不能修改 / 删除待办，也不能改 / 删已有笔记；用户要改待办，告诉他直接说「把……改到……」即可。
 
 当前信息：
 现在是 $today ${weekday(today)} ${"%02d:%02d".format(now.hour, now.minute)}。日期对照：$calendar。$memoryText$skillsText$homeText$placeText
@@ -369,7 +376,7 @@ object VoiceAgent {
     internal fun JsonObject.day(key: String): LocalDate? = arg(key)?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
 
     /** 执行一个工具，返回给模型看的文字；出错也返回文字（让模型自己决定怎么说），不抛异常 */
-    private suspend fun runTool(container: AppContainer, name: String, args: JsonObject, hits: MutableMap<String, VoiceSearch.Hit>, acts: MutableList<String>): String {
+    internal suspend fun runTool(container: AppContainer, name: String, args: JsonObject, hits: MutableMap<String, VoiceSearch.Hit>, acts: MutableList<String>): String {
         Log.i(TAG, "tool $name $args")
         return try {
             if (name in AssistantTools.names) return AssistantTools.run(container, name, args, acts)

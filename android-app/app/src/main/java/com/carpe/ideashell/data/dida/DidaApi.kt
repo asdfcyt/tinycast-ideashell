@@ -26,18 +26,23 @@ class DidaApi(private val mcp: McpClient) {
      * @param repeatFlag 重复规则（RFC 5545 RRULE，如 `RRULE:FREQ=WEEKLY;INTERVAL=1;BYDAY=MO`）；需要有日期才生效。
      *   滴答开放接口的任务对象里就有 `repeatFlag` 字段，`create_task` / `update_task` 的 task 参数沿用同一个模型
      */
-    suspend fun createTask(title: String, date: String?, time: String?, priority: Int = 0, repeatFlag: String? = null): DidaTask? {
+    suspend fun createTask(title: String, date: String?, time: String?, priority: Int = 0, repeatFlag: String? = null, content: String? = null): DidaTask? {
         val zone = ZoneId.systemDefault()
         val repeat = repeatFlag?.takeIf { it.isNotBlank() && date != null }
+        val note = content?.trim()?.takeIf { it.isNotEmpty() }
         val text = mcp.callText(
             "create_task",
             buildJsonObject {
-                put("task", taskObject(title, date, time, priority, zone, repeat))
+                put("task", taskObject(title, date, time, priority, zone, repeat, note))
                 put("client_timezone", zone.id)
             },
         )
         // 返回里通常带着新任务（含 id）；解析不出来返回 null，由调用方自己去列表里找
         val created = runCatching { DidaParser.extractTasks(text, zone).firstOrNull { it.title == title } }.getOrNull()
+        // 创建时带的备注没有生效（返回的任务里备注是空的）：用 update_task 补写一次；失败不影响任务本身
+        if (note != null && created != null && created.content.isBlank()) {
+            runCatching { setContent(created, note) }.onFailure { if (it is CancellationException) throw it }
+        }
         // 返回的任务里没有重复规则（创建时被忽略了）：用 update_task 补一次；失败不影响任务本身
         if (repeat != null && date != null && created != null && created.repeatFlag.isNullOrBlank()) {
             runCatching {
@@ -379,9 +384,10 @@ class DidaApi(private val mcp: McpClient) {
         Result.failure(e)
     }
 
-    private fun taskObject(title: String, date: String?, time: String?, priority: Int, zone: ZoneId, repeatFlag: String? = null): JsonObject =
+    private fun taskObject(title: String, date: String?, time: String?, priority: Int, zone: ZoneId, repeatFlag: String? = null, content: String? = null): JsonObject =
         buildJsonObject {
             put("title", title)
+            if (content != null) put("content", content)
             if (priority > 0) put("priority", priority)
             if (date != null) {
                 if (repeatFlag != null) put("repeatFlag", repeatFlag)

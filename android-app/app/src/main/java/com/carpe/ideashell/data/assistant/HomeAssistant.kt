@@ -107,8 +107,11 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
         if (ids.isNotEmpty()) {
             targets = ids.mapNotNull { id -> byId[id].also { if (it == null) missing += id } }
         } else {
+            // 按类型 / 房间批量控制时，不碰「指示灯、背光、童锁」这类附属小开关（用户说「关客厅的灯」不是要关摄像头 / 风扇 / 传感器上的指示灯），点名要才算
+            val wantsAccessory = areaTokens.any { it.contains("指示") || it.contains("背光") || it.contains("童锁") || it.contains("锁") }
             targets = all.filter { e ->
-                e.domain in CONTROL && e.domain !in SINGLE_ONLY && (d == null || e.domain == d) && matches(e, areaTokens)
+                e.domain in CONTROL && e.domain !in SINGLE_ONLY && (d == null || e.domain == d) && matches(e, areaTokens) &&
+                    (wantsAccessory || !accessory(e))
             }
             if (targets.isEmpty()) return@guard notFound(all, area, d)
         }
@@ -160,6 +163,9 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
         else -> false
     }
 
+    /** 附属的小开关：米家会把设备上的指示灯、屏幕背光、童锁、提示音都生成成 light / switch，批量开关时不应该跟着动 */
+    private fun accessory(e: Entity): Boolean = ACCESSORY.containsMatchIn(e.rawName) || ACCESSORY.containsMatchIn(e.id)
+
     private fun numeric(e: Entity): Double? = e.state.toDoubleOrNull()
 
     private fun deviceClass(e: Entity): String? = (e.attrs["device_class"] as? JsonPrimitive)?.contentOrNull
@@ -172,7 +178,7 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
         val all = states(maxAgeMs = 5_000)
         val tokens = tokensOf(area)
         val d = domain?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "all" }
-        val devices = all.filter { it.domain in CONTROL && it.domain !in SINGLE_ONLY && (d == null || it.domain == d) && matches(it, tokens) }
+        val devices = all.filter { it.domain in CONTROL && it.domain !in SINGLE_ONLY && (d == null || it.domain == d) && matches(it, tokens) && !accessory(it) }
         val kinds = if (d != null) listOf(d) else STATUS_ORDER + if (tokens.isNotEmpty()) listOf("switch") else emptyList()
         val lines = mutableListOf<String>()
         for (k in kinds) {
@@ -233,7 +239,7 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
         val domains = if (mode.trim().lowercase() == "away") listOf("light", "climate", "fan", "humidifier", "media_player") else listOf("light", "media_player")
         val done = mutableListOf<String>()
         for (dom in domains) {
-            val on = all.filter { it.domain == dom && active(it) }
+            val on = all.filter { it.domain == dom && active(it) && !accessory(it) }
             val ids = on.map { it.id }
             if (ids.isEmpty()) continue
             if (undo != null) undo += on.map { snap(it) }
@@ -541,7 +547,7 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
     private companion object {
         const val FRESH_MS = 30_000L
         const val CATALOG_MS = 600_000L
-        const val WARM_MS = 120_000L
+        const val WARM_MS = 15_000L
         const val WAIT_MS = 2_500L
         const val MAX_LIST = 60
         const val MAX_BATCH = 40
@@ -552,6 +558,7 @@ class HomeAssistant(http: OkHttpClient, private val credentials: CredentialStore
         val SINGLE_ONLY = setOf("scene", "script", "button", "automation")
         val STATUS_ORDER = listOf("light", "climate", "cover", "fan", "media_player", "vacuum", "humidifier")
         val LABELS = mapOf("light" to "灯", "switch" to "开关", "climate" to "空调", "fan" to "风扇", "cover" to "窗帘", "media_player" to "播放器", "vacuum" to "扫地机", "humidifier" to "加湿器")
+        val ACCESSORY = Regex("指示灯|指示|状态灯|背光|屏显|显示屏|按键灯|按键音|提示音|蜂鸣|童锁|儿童锁|物理控制锁|indicator|backlight|led_?display|child_?lock|alarm_?sound|_?beep", RegexOption.IGNORE_CASE)
         val BLOCKED = setOf("lock", "alarm_control_panel", "camera", "siren", "garage_door")
     }
 }
