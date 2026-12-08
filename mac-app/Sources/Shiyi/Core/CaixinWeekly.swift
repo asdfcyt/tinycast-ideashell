@@ -5,7 +5,7 @@ import Foundation
  * 正文不在这里取：点开文章后在阅读页里的内嵌浏览器加载，用你自己登录的财新账号阅读，这里不抓、不存任何正文。
  */
 
-struct WeeklyIssue: Identifiable, Hashable {
+struct WeeklyIssue: Identifiable, Hashable, Codable {
     /// 总期号，例如 1231
     let no: Int
     let year: Int
@@ -19,14 +19,14 @@ struct WeeklyIssue: Identifiable, Hashable {
     var id: Int { no }
 }
 
-struct WeeklyArticle: Identifiable, Hashable {
+struct WeeklyArticle: Identifiable, Hashable, Codable {
     let url: URL
     let title: String
     let summary: String
     var id: String { url.absoluteString }
 }
 
-struct WeeklySection: Identifiable {
+struct WeeklySection: Identifiable, Codable {
     let name: String
     var articles: [WeeklyArticle]
     var id: String { name }
@@ -44,7 +44,7 @@ final class WeeklyStore: ObservableObject {
 
     private var cache: [Int: [WeeklySection]] = [:]
     private static let home = URL(string: "https://weekly.caixin.com/")!
-    private static let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+    nonisolated private static let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
 
     private init() {}
 
@@ -54,8 +54,41 @@ final class WeeklyStore: ObservableObject {
 
     // MARK: 取目录
 
+    /// 已看过的目录落在本机：重启应用、切换来源都先用它，不再每次重拉（还要连着探好几期）；过了 6 小时才在后台悄悄更新
+    private var restored = false
+    private var fetched: Date?
+    private static let file = "caixin-weekly.json"
+    private static let staleAfter: TimeInterval = 6 * 3600
+
+    private struct Disk: Codable {
+        var issues: [WeeklyIssue]
+        var sections: [Int: [WeeklySection]]
+        var current: Int?
+        var fetched: Date?
+    }
+
+    private func save() {
+        let d = Disk(issues: issues, sections: cache, current: current?.no, fetched: fetched)
+        if let data = try? JSONEncoder().encode(d), let text = String(data: data, encoding: .utf8) {
+            LocalStore.write(Self.file, text)
+        }
+    }
+
     func loadIfNeeded() async {
-        if issues.isEmpty { await reload() }
+        if !restored {
+            restored = true
+            if let text = LocalStore.read(Self.file), let d = try? JSONDecoder().decode(Disk.self, from: Data(text.utf8)), !d.issues.isEmpty {
+                cache = d.sections
+                fetched = d.fetched
+                issues = d.issues
+                if let c = d.current.flatMap({ no in d.issues.first { $0.no == no } }) ?? d.issues.first {
+                    current = c
+                    sections = cache[c.no] ?? []
+                }
+            }
+        }
+        let stale = (fetched ?? .distantPast) < Date().addingTimeInterval(-Self.staleAfter)
+        if issues.isEmpty || sections.isEmpty || stale { await reload() }
     }
 
     /// 同时有好几处要载入（阅读页、今日信息、封面图标）：后来的等先到的做完，而不是直接返回一个空的
@@ -75,7 +108,7 @@ final class WeeklyStore: ObservableObject {
         defer { loading = false }
         do {
             let html = try await Self.fetch(Self.home)
-            var list = Self.parseIssues(html)
+            var list = await Task.detached(priority: .userInitiated) { Self.parseIssues(html) }.value
             guard !list.isEmpty else { throw WeeklyError.parse }
             cache.removeAll()
             // 首页的期号列表比最新一期晚一拍：试着取下一期（已经出了就放在最前面）
@@ -88,10 +121,13 @@ final class WeeklyStore: ObservableObject {
                 top = next.issue
             }
             issues = list
+            fetched = Date()
             let keep = current.flatMap { c in list.first { $0.no == c.no } } ?? list[0]
             await select(keep)
+            save()
         } catch {
-            self.error = "读不到周刊目录：" + error.localizedDescription
+            // 本机已有目录就不打扰，只在什么都没有时才报错
+            if sections.isEmpty { self.error = "读不到周刊目录：" + error.localizedDescription }
         }
     }
 
@@ -103,10 +139,11 @@ final class WeeklyStore: ObservableObject {
         defer { loading = false }
         do {
             let html = try await Self.fetch(issue.url)
-            let s = Self.parseSections(html)
+            let s = await Task.detached(priority: .userInitiated) { Self.parseSections(html) }.value
             guard !s.isEmpty else { throw WeeklyError.parse }
             cache[issue.no] = s
             if current?.no == issue.no { sections = s }
+            save()
         } catch {
             if current?.no == issue.no { sections = [] }
             self.error = "读不到这一期的目录：" + error.localizedDescription
@@ -141,7 +178,7 @@ final class WeeklyStore: ObservableObject {
         }
     }
 
-    private static func fetch(_ url: URL) async throws -> String {
+    nonisolated private static func fetch(_ url: URL) async throws -> String {
         var r = URLRequest(url: url, timeoutInterval: 20)
         r.setValue(ua, forHTTPHeaderField: "User-Agent")
         let (d, resp) = try await URLSession.shared.data(for: r)
@@ -152,22 +189,22 @@ final class WeeklyStore: ObservableObject {
 
     // MARK: 解析
 
-    private static func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: []) }
+    nonisolated private static func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: []) }
 
     /// 首页的期号列表：最新几期的封面是 `src`（已加载），其余是懒加载的 `data-src`，`<li>` 上还可能带 `style="display:none"`——都要认
-    private static let issueRE = rx(#"<li[^>]*>\s*<a href="https://weekly\.caixin\.com/(\d{4})/cw(\d+)/"><img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>\s*([^<]*?)\s*</a><br>([^<]*)<br>([^<]*)</li>"#)
-    private static let dateYearRE = rx(#"^(\d{4})年"#)
-    private static let yearNoRE = rx(#"年度期号:(\d+)"#)
-    private static let itemRE = rx(#"class="reportTit">([^<]*)<span|class="magIntrotit"><span>([^<]*)</span>|<dt><a[^>]*?href="(https?://[^"]+)"[^>]*>([^<]*)</a></dt>\s*(?:<dd class="date">[^<]*</dd>\s*)?(?:<dd>([^<]*)</dd>)?|<p>\s*<a[^>]*?href="(https?://[^"]+)"[^>]*>([^<]*)</a>\s*</p>"#)
-    private static let sourceRE = rx(#"本文来源于《财新周刊》\s*(\d{4})年第(\d+)期\s*出版日期：(\d{4})-(\d{2})-(\d{2})"#)
-    private static let coverRE = rx(#"<div class="cover">\s*<img[^>]*?src="([^"]+)""#)
+    nonisolated(unsafe) private static let issueRE = rx(#"<li[^>]*>\s*<a href="https://weekly\.caixin\.com/(\d{4})/cw(\d+)/"><img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>\s*([^<]*?)\s*</a><br>([^<]*)<br>([^<]*)</li>"#)
+    nonisolated(unsafe) private static let dateYearRE = rx(#"^(\d{4})年"#)
+    nonisolated(unsafe) private static let yearNoRE = rx(#"年度期号:(\d+)"#)
+    nonisolated(unsafe) private static let itemRE = rx(#"class="reportTit">([^<]*)<span|class="magIntrotit"><span>([^<]*)</span>|<dt><a[^>]*?href="(https?://[^"]+)"[^>]*>([^<]*)</a></dt>\s*(?:<dd class="date">[^<]*</dd>\s*)?(?:<dd>([^<]*)</dd>)?|<p>\s*<a[^>]*?href="(https?://[^"]+)"[^>]*>([^<]*)</a>\s*</p>"#)
+    nonisolated(unsafe) private static let sourceRE = rx(#"本文来源于《财新周刊》\s*(\d{4})年第(\d+)期\s*出版日期：(\d{4})-(\d{2})-(\d{2})"#)
+    nonisolated(unsafe) private static let coverRE = rx(#"<div class="cover">\s*<img[^>]*?src="([^"]+)""#)
 
-    private static func group(_ m: NSTextCheckingResult, _ i: Int, in s: NSString) -> String? {
+    nonisolated private static func group(_ m: NSTextCheckingResult, _ i: Int, in s: NSString) -> String? {
         let r = m.range(at: i)
         return r.location == NSNotFound ? nil : s.substring(with: r)
     }
 
-    private static func clean(_ s: String) -> String {
+    nonisolated private static func clean(_ s: String) -> String {
         var t = s
         for (a, b) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " ")] {
             t = t.replacingOccurrences(of: a, with: b)
@@ -175,7 +212,7 @@ final class WeeklyStore: ObservableObject {
         return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func parseIssues(_ html: String) -> [WeeklyIssue] {
+    nonisolated static func parseIssues(_ html: String) -> [WeeklyIssue] {
         let ns = html as NSString
         var out: [WeeklyIssue] = []
         var seen = Set<Int>()
@@ -196,7 +233,7 @@ final class WeeklyStore: ObservableObject {
         return out.sorted { $0.no > $1.no }
     }
 
-    static func parseSections(_ html: String) -> [WeeklySection] {
+    nonisolated static func parseSections(_ html: String) -> [WeeklySection] {
         let ns = html as NSString
         var out: [WeeklySection] = []
         var name = "文章"
@@ -220,7 +257,7 @@ final class WeeklyStore: ObservableObject {
     }
 
     /// 首页列表里最新一期的下一期：已经出了就返回（带目录），没出就是 nil
-    private static func probeNext(after top: WeeklyIssue) async -> (issue: WeeklyIssue, sections: [WeeklySection])? {
+    nonisolated private static func probeNext(after top: WeeklyIssue) async -> (issue: WeeklyIssue, sections: [WeeklySection])? {
         for y in [top.year, top.year + 1] {
             let no = top.no + 1
             guard let url = URL(string: "https://weekly.caixin.com/\(y)/cw\(no)/"), let html = try? await fetch(url) else { continue }

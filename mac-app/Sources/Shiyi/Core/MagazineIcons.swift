@@ -81,22 +81,26 @@ final class MagazineIcons: ObservableObject {
     /// 封面 → 3:4 的小图，圆角、细描边（一份图在标题栏和左栏都够清楚）
     private static func make(_ data: Data) -> NSImage? {
         guard let src = NSImage(data: data), src.size.width > 0, src.size.height > 0 else { return nil }
-        let size = NSSize(width: 15, height: 20)
-        let img = NSImage(size: size, flipped: false) { rect in
-            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 2.5, yRadius: 2.5)
-            NSGraphicsContext.saveGraphicsState()
-            path.addClip()
-            // 按宽高比铺满（居中裁切）
-            let s = max(rect.width / src.size.width, rect.height / src.size.height)
-            let w = src.size.width * s, h = src.size.height * s
-            src.draw(in: NSRect(x: (rect.width - w) / 2, y: (rect.height - h) / 2, width: w, height: h),
-                     from: .zero, operation: .sourceOver, fraction: 1)
-            NSGraphicsContext.restoreGraphicsState()
-            NSColor.black.withAlphaComponent(0.18).setStroke()
-            path.lineWidth = 0.6
-            path.stroke()
-            return true
-        }
+        let size = NSSize(width: 45, height: 60)   // 3 倍大小画，显示时按 15×20 点
+        // 一次画成位图：用「绘制回调」的话，标题栏每刷新一次都要把几百 KB 的封面大图重新缩一遍
+        let img = NSImage(size: size)
+        img.lockFocus()
+        let rect = NSRect(origin: .zero, size: size)
+        let path = NSBezierPath(roundedRect: rect.insetBy(dx: 1.5, dy: 1.5), xRadius: 7.5, yRadius: 7.5)
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        // 按宽高比铺满（居中裁切）
+        let s = max(rect.width / src.size.width, rect.height / src.size.height)
+        let w = src.size.width * s, h = src.size.height * s
+        NSGraphicsContext.current?.imageInterpolation = .high
+        src.draw(in: NSRect(x: (rect.width - w) / 2, y: (rect.height - h) / 2, width: w, height: h),
+                 from: .zero, operation: .sourceOver, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.black.withAlphaComponent(0.18).setStroke()
+        path.lineWidth = 1.8
+        path.stroke()
+        img.unlockFocus()
+        img.size = NSSize(width: 15, height: 20)
         img.isTemplate = false
         return img
     }

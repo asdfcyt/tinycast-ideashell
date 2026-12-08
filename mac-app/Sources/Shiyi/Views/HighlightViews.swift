@@ -150,13 +150,34 @@ struct HighlightsButton: View {
 struct HighlightsList: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject private var store = HighlightStore.shared
+    @ObservedObject private var books = BookStore.shared
     @State private var query = ""
+    @State private var collapsed: Set<String> = []
 
     private struct Row: Identifiable {
         let key: String
         let article: HighlightedArticle
         let latest: Date
+        /// 书架里的书（章节页面）的书 ID；普通文章为 nil
+        let bookID: String?
         var id: String { key }
+    }
+
+    /// 一本书的划线：按章分行
+    private struct BookGroup: Identifiable {
+        let id: String
+        let title: String
+        let rows: [Row]
+        let latest: Date
+        var count: Int { rows.reduce(0) { $0 + $1.article.items.count } }
+    }
+
+    /// 章节页面的地址形如 …/Shiyi/Books/<书ID>/x/…
+    private static func bookID(of link: String) -> String? {
+        guard let u = URL(string: link), u.isFileURL else { return nil }
+        let parts = u.pathComponents
+        guard let i = parts.lastIndex(of: "Books"), i + 1 < parts.count else { return nil }
+        return parts[i + 1]
     }
 
     private var rows: [Row] {
@@ -167,9 +188,30 @@ struct HighlightsList: View {
                 let hit = a.title.lowercased().contains(q) || a.items.contains { $0.text.lowercased().contains(q) || $0.note.lowercased().contains(q) }
                 if !hit { return nil }
             }
-            return Row(key: key, article: a, latest: a.items.map(\.created).max() ?? .distantPast)
+            return Row(key: key, article: a, latest: a.items.map(\.created).max() ?? .distantPast, bookID: Self.bookID(of: a.link))
         }
         .sorted { $0.latest > $1.latest }
+    }
+
+    private func groups(_ rows: [Row]) -> [BookGroup] {
+        var order: [String] = []
+        var by: [String: [Row]] = [:]
+        for r in rows { guard let b = r.bookID else { continue }; if by[b] == nil { order.append(b) }; by[b, default: []].append(r) }
+        return order.map { b in
+            let rs = by[b] ?? []
+            let name = books.books.first { $0.id == b }?.title
+                ?? rs.first.map { $0.article.title.components(separatedBy: " · ").first ?? $0.article.title } ?? "书"
+            // 一本书里的章按书中的顺序排（章节页面在书脊里的位置），不按划线时间
+            return BookGroup(id: b, title: name, rows: rs.sorted { chapterOrder($0, b) < chapterOrder($1, b) }, latest: rs.map(\.latest).max() ?? .distantPast)
+        }
+    }
+
+    private func chapterOrder(_ r: Row, _ bookID: String) -> Int {
+        guard let b = books.books.first(where: { $0.id == bookID }), let u = URL(string: r.article.link) else { return Int.max }
+        var rel = u.path.components(separatedBy: "/x/").last ?? ""
+        if rel.hasSuffix(".sy.html") { rel.removeLast(8) }
+        let key = rel.precomposedStringWithCanonicalMapping
+        return b.spine.firstIndex { $0.precomposedStringWithCanonicalMapping == key } ?? Int.max
     }
 
     var body: some View {
@@ -198,9 +240,16 @@ struct HighlightsList: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let articles = list.filter { $0.bookID == nil }
+                let bookGroups = groups(list).sorted { $0.latest > $1.latest }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(list.prefix(200)) { row($0) }
+                        if !bookGroups.isEmpty && !articles.isEmpty { sectionLabel("文章", articles.count) }
+                        ForEach(articles.prefix(200)) { row($0) }
+                        if !bookGroups.isEmpty {
+                            if !articles.isEmpty { sectionLabel("书籍", bookGroups.count) }
+                            ForEach(bookGroups) { bookSection($0) }
+                        }
                     }
                     .padding(.horizontal, 4).padding(.bottom, 8)
                 }
@@ -208,9 +257,57 @@ struct HighlightsList: View {
         }
     }
 
-    private func row(_ r: Row) -> some View {
+    private func sectionLabel(_ text: String, _ n: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(text).font(.caption.weight(.bold)).foregroundStyle(Brand.orange)
+            Text("\(n)").font(.caption).foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 2)
+    }
+
+    /// 一本书：书名 + 总划线数，下面按章列出
+    private func bookSection(_ g: BookGroup) -> some View {
+        let open = !collapsed.contains(g.id) || !query.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if collapsed.contains(g.id) { collapsed.remove(g.id) } else { collapsed.insert(g.id) }
+            } label: {
+                HStack(spacing: 8) {
+                    if let b = books.books.first(where: { $0.id == g.id }) { BookCover(store: books, book: b, width: 24, height: 32) }
+                    else { Image(systemName: "book.closed").foregroundStyle(.secondary).frame(width: 24, height: 32) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(g.title).font(.system(size: 13.5, weight: .semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                        Text("\(g.rows.count) 章 · 共 \(g.count) 处 · " + FeedFormat.relative(g.latest)).font(.caption).foregroundStyle(.tertiary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("复制整本书的划线为 Markdown") {
+                    let text = g.rows.map { store.markdown(key: $0.key) }.joined(separator: "\n\n---\n\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    AppModel.current?.showNotice("已复制这本书的划线和批注")
+                }
+            }
+            if open {
+                ForEach(g.rows) { row($0, inBook: g.title) }
+            }
+        }
+    }
+
+    private func row(_ r: Row, inBook book: String? = nil) -> some View {
         let a = r.article
-        let title = a.title.isEmpty ? (URL(string: a.link)?.host ?? "原文") : a.title
+        var title = a.title.isEmpty ? (URL(string: a.link)?.host ?? "原文") : a.title
+        // 书里的章：标题只留章名（去掉前面的书名）
+        if let book, title.hasPrefix(book + " · ") { title = String(title.dropFirst(book.count + 3)) }
+        else if book != nil, let r = title.range(of: " · ") { title = String(title[r.upperBound...]) }
         return Button { model.openArticle(a.link) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.system(size: 13.5, weight: .semibold)).lineLimit(2).multilineTextAlignment(.leading)
@@ -229,7 +326,7 @@ struct HighlightsList: View {
                 Text("共 \(a.items.count) 处 · " + FeedFormat.relative(r.latest)).font(.caption).foregroundStyle(.tertiary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10).padding(.vertical, 8)
+            .padding(.leading, book == nil ? 10 : 24).padding(.trailing, 10).padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -240,7 +337,7 @@ struct HighlightsList: View {
                 AppModel.current?.showNotice("已复制这篇的划线和批注")
             }
             Button("存成便签") { StickyController.shared.create(text: store.markdown(key: r.key)) }
-            if let u = URL(string: a.link) { Button("在浏览器中打开") { NSWorkspace.shared.open(u) } }
+            if let u = URL(string: a.link), !u.isFileURL { Button("在浏览器中打开") { NSWorkspace.shared.open(u) } }
         }
     }
 }

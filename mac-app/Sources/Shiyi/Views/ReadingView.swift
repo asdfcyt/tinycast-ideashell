@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 
 enum ReadingSource: String, CaseIterable {
-    case caixin, lifeweek, aihot, feeds, today, starred
+    case caixin, lifeweek, aihot, feeds, books, today, starred
     var title: String {
         switch self {
         case .caixin: "财新周刊"
         case .aihot: "AI 日报"
         case .lifeweek: "三联周刊"
         case .feeds: "订阅"
+        case .books: "书架"
         case .today: "今日信息"
         case .starred: "收藏与划线"
         }
@@ -19,6 +20,7 @@ enum ReadingSource: String, CaseIterable {
         case .aihot: "sparkles"
         case .lifeweek: "book.closed"
         case .feeds: "antenna.radiowaves.left.and.right"
+        case .books: "books.vertical"
         case .today: "sun.max"
         case .starred: "star"
         }
@@ -57,6 +59,7 @@ struct ReadingView: View {
     @ObservedObject private var aihot = AIHotStore.shared
     @ObservedObject private var lifeweek = LifeweekStore.shared
     @ObservedObject private var feeds = FeedStore.shared
+    @ObservedObject private var books = BookStore.shared
     @ObservedObject private var marks = ArticleMarks.shared
     @ObservedObject private var icons = MagazineIcons.shared
     @ObservedObject private var nav = ReadingNav.shared
@@ -65,6 +68,7 @@ struct ReadingView: View {
     @ObservedObject private var reader = ReaderController.shared
     @AppStorage("reader.source") private var sourceRaw = ReadingSource.caixin.rawValue
     @State private var showTypography = false
+    @State private var showAssist = false
 
     private var feedPick: String? { get { nav.feedPick } nonmutating set { nav.feedPick = newValue } }
     private var todayPick: String? { get { nav.todayPick } nonmutating set { nav.todayPick = newValue } }
@@ -84,6 +88,7 @@ struct ReadingView: View {
                 case .aihot: AIHotSidebar(store: aihot, tab: $nav.aiTab, pick: $nav.aiPick)
                 case .lifeweek: lifeweekSidebar
                 case .feeds: FeedsSidebar(store: feeds, pick: $nav.feedPick, showAdd: $showAddFeed)
+                case .books: BooksSidebar(store: books)
                 case .today: TodaySidebar(store: todayStore, pick: $nav.todayPick, onDigest: { webShown = false })
                 case .starred: FeedsSidebar(store: feeds, pick: $nav.feedPick, showAdd: $showAddFeed, scope: .starred)
                 }
@@ -97,15 +102,17 @@ struct ReadingView: View {
         .toolbar { sourceToolbar }
         .toolbar { readerToolbar }
         .task {
-            await store.loadIfNeeded()
-            await aihot.loadIfNeeded()
+            // 各管各的：目录刷新慢（要联网）不拖住别的
             feeds.start()
-            if source == .lifeweek { await lifeweek.loadIfNeeded() }
-            await reader.refreshLogin()
+            Task { await reader.refreshLogin() }
+            if source == .lifeweek { Task { await lifeweek.loadIfNeeded() } }
+            Task { await aihot.loadIfNeeded() }
+            await store.loadIfNeeded()
         }
         .task { await icons.refresh() }
         .onAppear {
             ReadingLog.shared.setVisible(true)
+            if source == .books, !webShown { books.resume() }
             consumePendingArticle()
         }
         .onDisappear {
@@ -121,6 +128,7 @@ struct ReadingView: View {
             webShown = false
             selected = nil
             if source == .lifeweek { Task { await lifeweek.loadIfNeeded() } }
+            if source == .books { books.resume() }
         }
         .onChange(of: aiTab) { _, _ in webShown = false }
         .onChange(of: aiPick) { _, _ in webShown = false }
@@ -276,6 +284,15 @@ struct ReadingView: View {
         guard let link = model.pendingArticle, let u = URL(string: link) else { return }
         model.pendingArticle = nil
         Task { @MainActor in
+            // 书架里的章节（阅读记录、AI 对话历史带回来的是章节页面的本机地址）
+            if u.isFileURL {
+                if sourceRaw != ReadingSource.books.rawValue {
+                    sourceRaw = ReadingSource.books.rawValue
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                books.openLink(u)
+                return
+            }
             let host = u.host ?? ""
             let feedItem = feeds.items.first { $0.link == link }
             let target: ReadingSource
@@ -442,7 +459,9 @@ struct ReadingView: View {
     // MARK: 右：阅读
 
     @ViewBuilder private var detail: some View {
-        if source == .aihot && !webShown {
+        if source == .books && !webShown {
+            BooksDetail(store: books)
+        } else if source == .aihot && !webShown {
             AIHotDetail(store: aihot, tab: aiTab, pick: aiPick, open: { openWeb($0, source: "AI 日报") })
         } else if source == .today && !webShown {
             TodayDigestView(store: todayStore) { todayPick = $0 }
@@ -483,6 +502,13 @@ struct ReadingView: View {
         }
     }
 
+    private static let smallBooksIcon: NSImage? = {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
+        let img = NSImage(systemSymbolName: ReadingSource.books.icon, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+        img?.isTemplate = true
+        return img
+    }()
+
     /// 来源切换：图标放在标题栏最前面（加号旁边）
     @ToolbarContentBuilder private var sourceToolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
@@ -490,6 +516,9 @@ struct ReadingView: View {
                 ForEach(ReadingSource.allCases.filter { $0 != .today && $0 != .starred }, id: \.rawValue) { s in
                     // 杂志用最新一期的封面当图标
                     if let k = s.coverKey, let img = icons.images[k] {
+                        Image(nsImage: img).help(s.title).tag(s.rawValue)
+                    } else if s == .books, let img = Self.smallBooksIcon {
+                        // 书架的图标本身画得比别的大，缩小一点和其他图标看起来一样大
                         Image(nsImage: img).help(s.title).tag(s.rawValue)
                     } else {
                         Label(s.title, systemImage: s.icon).labelStyle(.iconOnly).tag(s.rawValue)
@@ -505,6 +534,12 @@ struct ReadingView: View {
     @ToolbarContentBuilder private var readerToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             if webShown {
+                if source == .books, books.openID != nil {
+                    Button { books.step(-1) } label: { Image(systemName: "chevron.left.circle") }
+                        .help("上一章（⌘[）").keyboardShortcut("[", modifiers: .command)
+                    Button { books.step(1) } label: { Image(systemName: "chevron.right.circle") }
+                        .help("下一章（⌘]）").keyboardShortcut("]", modifiers: .command)
+                }
                 // 唯一的返回键：先退回网页上一页；没有上一页了，AI 日报就回到日报 / 精选列表
                 if reader.canGoBack {
                     toolButton("chevron.left", "返回") { reader.goBack() }
@@ -518,6 +553,11 @@ struct ReadingView: View {
                     Button { showTypography.toggle() } label: { Image(systemName: "textformat") }
                         .help("排版：字体、行距、栏宽、段首缩进")
                         .popover(isPresented: $showTypography, arrowEdge: .bottom) { typographyPanel }
+                    Button { showAssist.toggle() } label: {
+                        Image(systemName: "eye").foregroundStyle(reader.assistOn ? Brand.orange : Color.primary)
+                    }
+                    .help("阅读辅助：逐句聚焦、段落阅读尺、自动领读、行级渐变、句读辅助")
+                    .popover(isPresented: $showAssist, arrowEdge: .bottom) { assistPanel }
                     Menu {
                         Button { reader.setTranslate(.both, engine: .ai) } label: { Text((reader.translateMode == .both ? "✓ " : "") + "AI 翻译（双语对照）") }
                         Button { reader.setTranslate(.only, engine: .ai) } label: { Text((reader.translateMode == .only ? "✓ " : "") + "AI 翻译（只看译文）") }
@@ -544,11 +584,9 @@ struct ReadingView: View {
                         Image(systemName: "circle.lefthalf.filled")
                     }
                     .help("阅读外观")
-                    toolButton("note.text.badge.plus", "把选中的文字摘到便签（带出处）") { Task { await reader.clipSelectionToSticky() } }
                 }
-                HighlightsButton(reader: reader)
                 ReadDoneButton(reader: reader)
-                toolButton("safari", "在浏览器中打开") { reader.openInBrowser() }
+                if source != .books { toolButton("safari", "在浏览器中打开") { reader.openInBrowser() } }
             }
         }
         // 阅读计时器：在刷新按钮左边
@@ -583,6 +621,78 @@ struct ReadingView: View {
             }
         }
         .padding(16).frame(width: 290)
+    }
+
+    /// 阅读辅助面板
+    private var assistPanel: some View {
+        let focusSent = reader.assistMode == "sentence" || reader.assistMode == "pacer"
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("阅读辅助").font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("聚焦方式").font(.caption).foregroundStyle(.secondary)
+                Picker("", selection: $reader.assistMode) {
+                    Text("关闭").tag("off")
+                    Text("逐句").tag("sentence")
+                    Text("阅读尺").tag("ruler")
+                    Text("领读").tag("pacer")
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                Text(Self.assistHint(reader.assistMode)).font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            }
+            if reader.assistMode == "sentence" {
+                Picker("推进", selection: $reader.sentenceMove) {
+                    Text("跟随滚动").tag("scroll")
+                    Text("方向键 / 点击").tag("tap")
+                }
+                .pickerStyle(.segmented)
+                slider("强度", value: $reader.assistStrength, range: 0 ... 100, step: 5, text: "\(Int(reader.assistStrength))")
+            }
+            if reader.assistMode == "ruler" {
+                slider("压暗", value: $reader.rulerDim, range: 0.08 ... 0.75, step: 0.01, text: "\(Int(reader.rulerDim * 100))%")
+            }
+            if reader.assistMode == "pacer" {
+                slider("语速", value: $reader.pacerCPM, range: 120 ... 3000, step: 20, text: "\(Int(reader.pacerCPM))")
+                Text("字 / 分钟。底部播放条上也能调；空格 暂停 / 继续，← → 换句，↑ ↓ 调速。")
+                    .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            Toggle("行级渐变", isOn: $reader.lineGuide).disabled(focusSent)
+            if reader.lineGuide && !focusSent {
+                HStack(spacing: 10) {
+                    Text("配色").font(.callout).frame(width: 34, alignment: .leading)
+                    Picker("", selection: $reader.lineTheme) {
+                        Text("经典（蓝红）").tag("classic")
+                        Text("海洋").tag("ocean")
+                        Text("极光").tag("aurora")
+                        Text("森林").tag("forest")
+                        Text("暮色").tag("dusk")
+                        Text("余烬").tag("ember")
+                    }
+                    .labelsHidden()
+                }
+                slider("渐淡", value: $reader.lineFade, range: 0 ... 100, step: 5, text: "\(Int(reader.lineFade))")
+            }
+            Toggle("句读辅助", isOn: $reader.clauseAid).disabled(focusSent)
+            if reader.clauseAid && !focusSent && reader.assistMode != "sentence" {
+                slider("强度", value: $reader.assistStrength, range: 0 ... 100, step: 5, text: "\(Int(reader.assistStrength))")
+            }
+            if focusSent {
+                Text("逐句聚焦和自动领读开着时，行级渐变与句读辅助暂不生效。").font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("行级渐变：每行文字从行首到行尾渐变，相邻行方向相反；句读辅助：按标点分句，句首字放大、整句由深到浅。")
+                    .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(16).frame(width: 300)
+    }
+
+    private static func assistHint(_ mode: String) -> String {
+        switch mode {
+        case "sentence": return "当前句高亮，其余句子淡下去。点一句就从这句开始。"
+        case "ruler": return "只亮当前这一段，其余压暗。↑ ↓ 换段，点段落选中，滚动时自动跟随。"
+        case "pacer": return "一道光按语速逐字滑过当前句，读完自动换句并滚动。"
+        default: return "选一种方式，帮视线定位、保持节奏。"
+        }
     }
 
     /// 自定义字体：从已导入的和系统里装的字体里选，或者导入一个字体文件
