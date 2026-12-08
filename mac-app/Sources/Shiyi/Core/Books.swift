@@ -39,6 +39,8 @@ struct BookItem: Codable, Identifiable, Hashable {
     /// 读到第几章 / 第几页（从 0 起）
     var lastIndex: Int = 0
     var hasCover = false
+    /// PDF：扫描版已经做过文字识别（有 book.ocr.pdf）
+    var ocrDone: Bool?
 }
 
 struct BookError: LocalizedError {
@@ -678,7 +680,21 @@ final class BookStore: ObservableObject {
 
     func bookDir(_ b: BookItem) -> URL { Self.dir.appendingPathComponent(b.id, isDirectory: true) }
     func root(_ b: BookItem) -> URL { bookDir(b).appendingPathComponent("x", isDirectory: true) }
-    func pdfURL(_ b: BookItem) -> URL { bookDir(b).appendingPathComponent("book.pdf") }
+    /// 导入时的原始 PDF（划线、阅读记录都用它的地址当键，识别文字之后也不变）
+    func pdfOriginalURL(_ b: BookItem) -> URL { bookDir(b).appendingPathComponent("book.pdf") }
+    /// 文字识别过的副本（带隐形文字层）
+    func pdfOCRURL(_ b: BookItem) -> URL { bookDir(b).appendingPathComponent("book.ocr.pdf") }
+    func pdfOCRCacheURL(_ b: BookItem) -> URL { bookDir(b).appendingPathComponent("ocr.json") }
+    /// 实际显示的 PDF：识别过就用副本
+    func pdfURL(_ b: BookItem) -> URL {
+        FileManager.default.fileExists(atPath: pdfOCRURL(b).path) ? pdfOCRURL(b) : pdfOriginalURL(b)
+    }
+
+    func markOCRDone(_ id: String) {
+        guard let i = books.firstIndex(where: { $0.id == id }) else { return }
+        books[i].ocrDone = true
+        save()
+    }
     func coverURL(_ b: BookItem) -> URL { bookDir(b).appendingPathComponent("cover.jpg") }
 
     private func rawURL(_ b: BookItem, _ i: Int) -> URL { URL(fileURLWithPath: root(b).path + "/" + b.spine[i]) }
@@ -805,7 +821,7 @@ final class BookStore: ObservableObject {
         guard let b = current else { return }
         if b.format == "pdf" {
             nav.webShown = false
-            ReadingLog.shared.begin(title: b.title, link: pdfURL(b).absoluteString, source: "书架")
+            ReadingLog.shared.begin(title: b.title, link: pdfOriginalURL(b).absoluteString, source: "书架")
         } else {
             openChapter(min(max(index, 0), b.spine.count - 1))
         }
@@ -896,6 +912,11 @@ final class BookStore: ObservableObject {
     @discardableResult
     func openLink(_ u: URL) -> Bool {
         let path = u.path.precomposedStringWithCanonicalMapping
+        // PDF 的划线：地址就是原始 PDF 的地址，回到这本书
+        if let b = books.first(where: { $0.format == "pdf" && pdfOriginalURL($0).path.precomposedStringWithCanonicalMapping == path }) {
+            if openID != b.id { open(b.id) }
+            return true
+        }
         for b in books where b.format != "pdf" {
             let r = root(b).path.precomposedStringWithCanonicalMapping + "/"
             guard path.hasPrefix(r) else { continue }

@@ -8,6 +8,9 @@ struct Highlight: Codable, Identifiable, Hashable {
     var suffix: String
     var note: String = ""
     var created: Date
+    /// PDF 的划线：第一处所在的页（从 0 起），和每一行的位置 [页, x, y, 宽, 高]（PDF 页面坐标）
+    var page: Int?
+    var rects: [[Double]]?
 }
 
 struct HighlightedArticle: Codable {
