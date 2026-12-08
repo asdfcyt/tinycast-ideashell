@@ -85,12 +85,19 @@ extension ReaderController {
           var dim = (0.64 - 0.44 * I).toFixed(2);
           var curBg = dark ? 'rgba(255,196,64,0.26)' : 'rgba(255,196,0,0.38)';
           var edge = dark ? 'rgba(255,210,100,0.55)' : 'rgba(217,140,0,0.55)';
-          o.push(P + ' [data-sf-sent]{-webkit-text-fill-color:rgba(' + fg + ',' + dim + ') !important;' + (c.mode === 'pacer' ? '' : 'transition:-webkit-text-fill-color .16s ease-out;') + '}');
           if (c.mode === 'pacer') {
-            o.push(P + ' [data-sf-sent][data-sf-cur]{-webkit-text-fill-color:rgb(' + fg + ') !important;background-color:rgba(' + ac + ',.07) !important;border-radius:3px;-webkit-box-decoration-break:clone;box-decoration-break:clone}');
-            o.push('::highlight(sf-read){background-color:' + (dark ? 'rgba(255,170,30,.40)' : 'rgba(255,150,0,.32)') + ';}');
-            o.push('::highlight(sf-head){background-color:' + (dark ? 'rgba(255,190,70,.85)' : 'rgba(255,140,0,.70)') + ';}');
+            // 领读用 color 压暗而不是 -webkit-text-fill-color：元素一旦显式设了文字填充色，
+            // ::highlight(sf-hide) 的 color:transparent 就盖不住它，波浪放大时原字会透出来叠在放大的字下面
+            o.push(P + ' [data-sf-sent]{color:rgba(' + fg + ',' + dim + ') !important}');
+            o.push(P + ' [data-sf-sent] *:not(a){color:inherit !important}');
+            o.push(P + ' [data-sf-sent][data-sf-cur]{color:rgb(' + fg + ') !important;background-color:rgba(' + ac + ',.05) !important;border-radius:3px;-webkit-box-decoration-break:clone;box-decoration-break:clone}');
+            // 当前这一句会被拆成逐字 span：已读的字铺一层淡底，被悬浮放大副本顶替的原字藏起来（不用 ::highlight，macOS 的 WebKit 上盖不住）
+            o.push(P + ' [data-sf-sent] .sf-r{background-color:rgba(' + ac + ',.11) !important}');
+            o.push(P + ' [data-sf-sent] .sf-h{color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important}');
+            o.push('.sf-wv{position:absolute;pointer-events:none;margin:0;padding:0;white-space:nowrap;text-align:center;overflow:visible;font-style:normal;text-decoration:none;}');
+            o.push('.sf-wv::before{content:attr(data-c);}');
           } else {
+            o.push(P + ' [data-sf-sent]{-webkit-text-fill-color:rgba(' + fg + ',' + dim + ') !important;transition:-webkit-text-fill-color .16s ease-out}');
             o.push(P + ' [data-sf-sent][data-sf-cur]{-webkit-text-fill-color:rgb(' + fg + ') !important;background-color:' + curBg + ' !important;border-radius:3px;box-shadow:0 1.5px 0 ' + edge + ';-webkit-box-decoration-break:clone;box-decoration-break:clone}');
           }
         }
@@ -136,7 +143,7 @@ extension ReaderController {
         // 划线（<mark>）里的字不跟着透明，不然高亮色底下看不见字
         o.push(P + ' .adhd-line-fragment mark,' + P + ' [data-sf-clause] mark{-webkit-text-fill-color:rgb(' + fg + ') !important}');
         o.push(P + ' .adhd-line-fragment{-webkit-box-decoration-break:clone;box-decoration-break:clone}');
-        if (c.mode === 'pacer') { o.push('html.sy-r body{padding-bottom:120px !important}'); }
+        if (c.mode === 'pacer') { o.push('html.sy-r body{padding-bottom:124px !important}'); }
         return o.join('\n');
       }
 
@@ -157,7 +164,7 @@ extension ReaderController {
       function unwrapAll() {
         var root = S.root;
         if (!root) { return; }
-        var list = root.querySelectorAll('span[data-sf-sent],span[data-sf-clause],span[data-sf-first],span.adhd-line-fragment'), parents = [];
+        var list = root.querySelectorAll('span[data-sf-sent],span[data-sf-clause],span[data-sf-first],span.adhd-line-fragment,span[data-sf-ch]'), parents = [];
         for (var i = 0; i < list.length; i++) {
           var sp = list[i], p = sp.parentNode;
           if (!p) { continue; }
@@ -174,9 +181,11 @@ extension ReaderController {
       function teardown() {
         S.gen++;
         pacerKill();
-        clearHl('sf-read'); clearHl('sf-head');
+        clearHl('sf-read'); clearHl('sf-hide');
         var ui = document.getElementById('sf-pacer');
         if (ui) { ui.remove(); }
+        var wb = document.getElementById('sf-wave');
+        if (wb) { wb.remove(); }
         unwrapAll();
         var st = document.getElementById('sy-assist-style');
         if (st) { st.textContent = ''; }
@@ -292,14 +301,14 @@ extension ReaderController {
         }
         return best;
       }
-      function scrollTo(top) {
-        S.own = Date.now() + 900;
+      function scrollTo(top, hold) {
+        S.own = Date.now() + (hold || 900);
         window.scrollTo({ top: top, behavior: 'smooth' });
       }
-      function reveal(r) {
+      function reveal(r, hold) {
         if (!r) { return; }
         var vh = window.innerHeight || 600;
-        if (r.bottom > vh * 0.78 || r.top < vh * 0.14) { scrollTo((window.pageYOffset || 0) + r.top - vh * 0.36); }
+        if (r.bottom > vh * 0.78 || r.top < vh * 0.14) { scrollTo((window.pageYOffset || 0) + r.top - vh * 0.36, hold); }
       }
       function sentMove(d) {
         var next = S.cur + d;
@@ -434,7 +443,7 @@ extension ReaderController {
           var key = Math.round(top / 3);
           for (var d = -2; d <= 2; d++) {
             var hit = lines.map[key + d];
-            if (hit && Math.abs(hit.top - top) <= 4) { return hit.index; }
+            if (hit && Math.abs(hit.top - top) <= 6) { return hit.index; }
           }
           var idx = lines.n++;
           lines.map[key] = { top: top, index: idx };
@@ -449,7 +458,7 @@ extension ReaderController {
               range.setStart(node, i); range.setEnd(node, i + len);
               var r = range.getBoundingClientRect();
               if (r.width > 0 || r.height > 0) {
-                item.line = lineIndex(r.top + r.height / 2);
+                item.line = lineIndex(r.top + r.height / 2 + (window.pageYOffset || 0));
                 item.progress = Math.max(0, Math.min(1, Math.max(0, r.left - left + r.width / 2) / width));
               }
             }
@@ -458,8 +467,8 @@ extension ReaderController {
           }
           return items;
         }
-        function apply(node, items, base) {
-          var parent = node.parentNode;
+        function apply(node, items, base, target) {
+          var parent = (target || node).parentNode;
           if (!parent) { return; }
           var out = document.createDocumentFragment(), group = null;
           function flush() {
@@ -468,6 +477,7 @@ extension ReaderController {
             var span = document.createElement('span');
             span.className = 'adhd-line-fragment';
             span.setAttribute('data-sf', 'line');
+            span.setAttribute('data-ln', String(group.line));
             span.textContent = body;
             var g = 'linear-gradient(90deg,' + colorAt(c, base, group.line, group.p0) + ',' + colorAt(c, base, group.line, group.p1) + ')';
             span.style.setProperty('background-image', g, 'important');
@@ -488,12 +498,34 @@ extension ReaderController {
             group.p1 = it.progress;
           }
           flush();
-          parent.replaceChild(out, node);
+          parent.replaceChild(out, target || node);
+        }
+        // 排完后核对：真实排版里一个渐变片段若跨了行、或落在别的行上（排版在中途变了），就按现在的排版重新拆
+        function verify(round) {
+          if (gen !== S.gen || round >= 3) { return; }
+          var frs = S.root.querySelectorAll('span.adhd-line-fragment'), bad = [], sy = window.pageYOffset || 0;
+          for (var i = 0; i < frs.length; i++) {
+            var f = frs[i], rs = f.getClientRects();
+            if (!rs.length) { continue; }
+            if (rs.length > 1) { bad.push(f); continue; }
+            if (lineIndex(rs[0].top + rs[0].height / 2 + sy) !== parseInt(f.getAttribute('data-ln'), 10)) { bad.push(f); }
+          }
+          if (!bad.length) { return; }
+          var work = [];
+          for (var b = 0; b < bad.length; b++) {
+            var f2 = bad[b], nd = f2.firstChild;
+            if (!nd || nd.nodeType !== 3 || !f2.isConnected || !f2.parentElement) { continue; }
+            var pe = f2.parentElement, base = colorCache.get(pe);
+            if (!base) { base = parseRgb(getComputedStyle(pe).color); colorCache.set(pe, base); }
+            work.push([nd, measure(nd), base, f2]);
+          }
+          for (var m = 0; m < work.length; m++) { try { apply(work[m][0], work[m][1], work[m][2], work[m][3]); } catch (e) {} }
+          requestAnimationFrame(function () { verify(round + 1); });
         }
         function step() {
           if (gen !== S.gen) { return; }
           var batch = pending.splice(0, 40), measured = [];
-          if (!batch.length) { return; }
+          if (!batch.length) { requestAnimationFrame(function () { verify(0); }); return; }
           for (var b = 0; b < batch.length; b++) {
             var nd = batch[b];
             if (!nd.isConnected || !nd.parentElement) { continue; }
@@ -540,13 +572,52 @@ extension ReaderController {
         for (var i = 0; i < P.text.length; i++) { var ch = P.text.charAt(i); acc += (weight(ch) + pause(ch)) * unit; P.cum.push(acc); }
         P.total = acc;
       }
-      function pacerCollect(P) {
-        var els = sentEls(P.id);
-        P.nodes = []; P.text = '';
-        for (var e = 0; e < els.length; e++) {
-          var w = document.createTreeWalker(els[e], NodeFilter.SHOW_TEXT), n;
-          while ((n = w.nextNode())) { P.nodes.push({ node: n, start: P.text.length, len: n.nodeValue.length }); P.text += n.nodeValue; }
+      /* 量字复用同一个 Range（Range 是“活”对象，每多一个，文档里每次 DOM 增删都要逐个修正，越读越卡） */
+      var MR = null;
+      function measureRange() { return MR || (MR = document.createRange()); }
+      /* 当前句拆成逐字 span（只拆正在读的这一句；换句时还原）：
+         已读 / 隐藏都只是给几个 span 加减 class，比 CSS Highlight 稳，也不依赖浏览器对 ::highlight 的支持程度 */
+      function unwrapChars(P) {
+        var es = P.wrapEls;
+        P.wrapEls = null;
+        if (!es) { return; }
+        for (var k = 0; k < es.length; k++) {
+          var e = es[k];
+          if (!e.isConnected) { continue; }
+          var cs = e.querySelectorAll('span[data-sf-ch]');
+          for (var i = 0; i < cs.length; i++) { cs[i].parentNode.replaceChild(document.createTextNode(cs[i].textContent), cs[i]); }
+          try { e.normalize(); } catch (x) {}
         }
+      }
+      function pacerCollect(P) {
+        unwrapChars(P);
+        var els = sentEls(P.id), oldLen = P.text.length;
+        P.nodes = []; P.text = ''; P.chAt = []; P.locAt = []; P.wrapEls = []; P.rd = 0; P.hMn = -1; P.hMx = -1;
+        for (var e = 0; e < els.length; e++) {
+          P.wrapEls.push(els[e]);
+          var w = document.createTreeWalker(els[e], NodeFilter.SHOW_TEXT), n, list = [];
+          while ((n = w.nextNode())) { list.push(n); }
+          for (var q = 0; q < list.length; q++) {
+            var tn = list[q], val = tn.nodeValue, frag = document.createDocumentFragment();
+            for (var i = 0; i < val.length;) {
+              var code = val.charCodeAt(i), len = (code >= 0xD800 && code <= 0xDBFF && i + 1 < val.length) ? 2 : 1;
+              var ch = val.substr(i, len), sp = document.createElement('span');
+              sp.setAttribute('data-sf', 'ch'); sp.setAttribute('data-sf-ch', '1');
+              sp.textContent = ch;
+              frag.appendChild(sp);
+              var cn = sp.firstChild;
+              P.nodes.push({ node: cn, start: P.text.length, len: len });
+              for (var u = 0; u < len; u++) { P.chAt.push(sp); P.locAt.push({ node: cn, off: u }); }
+              P.text += ch;
+              i += len;
+            }
+            tn.parentNode.replaceChild(frag, tn);
+          }
+        }
+        P.cache = {}; P.cs = null;
+        waveReset(P);
+        wavePrefetch(P, 0, 260);
+        if (P.text.length !== oldLen) { pacerPlan(P); }
       }
       function pacerLoc(P, idx) {
         for (var i = 0; i < P.nodes.length; i++) {
@@ -556,65 +627,230 @@ extension ReaderController {
         var last = P.nodes[P.nodes.length - 1];
         return last ? { node: last.node, off: last.len } : null;
       }
+      function pacerLocIn(P, i) { return (P.locAt && P.locAt[i]) || null; }
       function pacerValid(P) {
         for (var i = 0; i < P.nodes.length; i++) { if (!P.nodes[i].node.isConnected) { return false; } }
         return true;
       }
+      function pacerEnsure(P) { if (!pacerValid(P)) { pacerCollect(P); } }
       function pacerPaint(idx) {
         var P = S.P;
         if (!P || !P.nodes.length) { return; }
         try {
-          if (!pacerValid(P)) { pacerCollect(P); }
-          if (idx > 0) { var a = pacerLoc(P, 0), b = pacerLoc(P, idx); if (a && b) { setHl('sf-read', a.node, a.off, b.node, b.off); } } else { clearHl('sf-read'); }
-          var h0 = pacerLoc(P, idx), h1 = pacerLoc(P, Math.min(idx + 1, P.text.length));
-          if (h0 && h1 && idx < P.text.length) { setHl('sf-head', h0.node, h0.off, h1.node, h1.off); } else { clearHl('sf-head'); }
+          pacerEnsure(P);
+          var rd = P.rd || 0, i;
+          if (idx > rd) { for (i = rd; i < idx; i++) { if (P.chAt[i]) { P.chAt[i].classList.add('sf-r'); } } }
+          else if (idx < rd) { for (i = idx; i < rd; i++) { if (P.chAt[i]) { P.chAt[i].classList.remove('sf-r'); } } }
+          P.rd = idx;
+        } catch (e) {}
+      }
+      /* —— 波浪放大：当前字最大，向后（前进方向）逐字递减，随进度一路向前推。
+         放大的字是悬浮副本，原文字用 CSS Custom Highlight API（sf-hide）藏起来，不改动文字节点 —— */
+      function waveBox(P) {
+        if (!P.box || !P.box.isConnected) {
+          var b = document.createElement('div');
+          b.id = 'sf-wave';
+          b.setAttribute('data-sf', 'ui');
+          b.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:3;';
+          document.body.appendChild(b);
+          P.box = b; P.wv = {};
+        }
+        return P.box;
+      }
+      function setHidden(P, mn, mx) {
+        var om = P.hMn, ox = P.hMx, i;
+        if (!P.chAt) { return; }
+        if (om != null && om >= 0) {
+          for (i = om; i <= ox; i++) { if ((mn < 0 || i < mn || i > mx) && P.chAt[i]) { P.chAt[i].classList.remove('sf-h'); } }
+        }
+        if (mn >= 0) { for (i = mn; i <= mx; i++) { if (P.chAt[i]) { P.chAt[i].classList.add('sf-h'); } } }
+        P.hMn = mn; P.hMx = mx;
+      }
+      function waveReset(P) {
+        if (P.wv) { for (var k in P.wv) { if (P.wv[k].parentNode) { P.wv[k].parentNode.removeChild(P.wv[k]); } } }
+        P.wv = {}; P.hideKey = ''; P.lastF = -1; P.pre = -1;
+        setHidden(P, -1, -1);
+      }
+      /* 取字原本的颜色并去掉透明度（放大的字应该清晰） */
+      function solidColor(c) {
+        var m = /rgba?\(([^)]+)\)/i.exec(c || '');
+        if (!m) { return c || 'inherit'; }
+        var p = m[1].split(',');
+        return 'rgb(' + parseInt(p[0], 10) + ',' + parseInt(p[1], 10) + ',' + parseInt(p[2], 10) + ')';
+      }
+      function waveInfo(P, i, cr0) {
+        var c = P.cache[i];
+        if (c !== undefined) { return c; }
+        c = null;
+        var loc = pacerLocIn(P, i);
+        if (loc && loc.off === 0 && loc.node.isConnected) {
+          var ch = P.text.substr(i, loc.node.nodeValue.length), r = measureRange();
+          r.setStart(loc.node, 0); r.setEnd(loc.node, loc.node.nodeValue.length);
+          var rect = r.getBoundingClientRect(), cr = cr0 || waveBox(P).getBoundingClientRect();
+          if (!/\s/.test(ch) && rect.width >= 1 && rect.height >= 1) {
+            // 同一个父元素的样式只算一次（整句通常同样式，逐字 getComputedStyle 很贵）
+            var pe = loc.node.parentElement || document.body;
+            if (!P.cs) { P.cs = new Map(); }
+            var sty = P.cs.get(pe);
+            if (!sty) {
+              var cs = window.getComputedStyle(pe);
+              sty = { font: cs.fontFamily, weight: cs.fontWeight, size: cs.fontSize, fsz: parseFloat(cs.fontSize) || 16, solid: solidColor(cs.color) };
+              P.cs.set(pe, sty);
+            }
+            c = { x: rect.left - cr.left, y: rect.top - cr.top, w: rect.width, h: rect.height, ch: ch, font: sty.font, weight: sty.weight, size: sty.size, fsz: sty.fsz, solid: sty.solid };
+          }
+        }
+        P.cache[i] = c;
+        return c;
+      }
+      /* 一次性量好整句每个字的位置（只读、不夹杂写，只触发一次布局），播放中就不会因为新字进入窗口而强制重排 */
+      function wavePrefetch(P, from, to) {
+        if (!P || !P.text) { return; }
+        try {
+          var cr = waveBox(P).getBoundingClientRect(), end = Math.min(P.text.length - 1, to);
+          for (var i = Math.max(0, from); i <= end; i++) { if (P.cache[i] === undefined) { waveInfo(P, i, cr); } }
+          P.pre = end;
+        } catch (e) {}
+      }
+      function pacerWave() {
+        var P = S.P;
+        if (!P || !P.text) { return; }
+        try {
+          var pos = P.vpos != null ? P.vpos : (P.pos || 0), f = Math.floor(pos);
+          if (P.lastF !== f) { P.lastF = f; pacerEnsure(P); }
+          var n = P.text.length;
+          if (P.pre == null || P.pre < Math.min(n - 1, f + 12)) { wavePrefetch(P, (P.pre == null ? -1 : P.pre) + 1, Math.max(f + 60, 260)); }
+          var box = waveBox(P);
+          var lo = Math.max(0, f - 2), hi = Math.min(n - 1, f + 5);
+          var L = Math.max(0, lo - 3), H = Math.min(n - 1, hi + 3);
+          var scs = {}, shifts = {}, i, j;
+          for (j = lo; j <= hi; j++) {
+            var d0 = j + 0.5 - pos;
+            var q = Math.abs(d0) / (d0 >= 0 ? 4 : 2);
+            // 高斯形波峰 × 紧支撑衰减：到窗口边缘恰好回到 1，字进出窗口时不会“跳”一下
+            scs[j] = q >= 1 ? 1 : 1 + 0.46 * Math.exp(-Math.pow(d0 / (d0 >= 0 ? 1.7 : 0.8), 2)) * Math.pow(1 - q * q, 2);
+          }
+          // 放大后相邻字会挤在一起：每个被放大的字把邻居向外推开，推力随距离紧支撑衰减到 0
+          for (i = L; i <= H; i++) {
+            var ii = waveInfo(P, i), sh = 0;
+            if (ii) {
+              for (j = Math.max(lo, i - 3); j <= Math.min(hi, i + 3); j++) {
+                if (j === i) { continue; }
+                var ij = waveInfo(P, j);
+                if (!ij || Math.abs(ii.y - ij.y) >= ii.h * 0.6) { continue; }
+                var dd = Math.abs(i - j) / 4, kk = 1 - dd * dd;
+                sh += (i > j ? 1 : -1) * 0.5 * (scs[j] - 1) * ij.w * kk * kk;
+              }
+            }
+            shifts[i] = sh;
+          }
+          // 需要悬浮绘制的连续区间（区间内的原字都会被隐藏，所以区间内每个字都必须有悬浮字）
+          var mn = -1, mx = -1;
+          for (i = L; i <= H; i++) {
+            var ie = waveInfo(P, i);
+            if (!ie) { continue; }
+            if ((scs[i] || 1) < 1.006 && Math.abs(shifts[i]) < ie.w * 0.012) { continue; }
+            if (mn < 0) { mn = i; }
+            mx = i;
+          }
+          var used = {};
+          if (mn >= 0) {
+            for (i = mn; i <= mx; i++) {
+              var info = waveInfo(P, i);
+              if (!info) { continue; }
+              var sc = scs[i] || 1, sf = shifts[i] || 0, el = P.wv[i];
+              if (!el) {
+                el = document.createElement('span');
+                el.className = 'sf-wv';
+                el.setAttribute('data-sf', 'ui');
+                el.setAttribute('data-c', info.ch);
+                el.style.cssText = 'left:' + info.x + 'px;top:' + info.y + 'px;width:' + info.w + 'px;height:' + info.h + 'px;line-height:' + info.h + 'px;font-family:' + info.font + ';font-weight:' + info.weight + ';font-size:' + info.size + ';color:' + info.solid + ';';
+                box.appendChild(el);
+                P.wv[i] = el;
+              }
+              // 不用 transform（会让每个悬浮字变成独立合成层）：直接改字号 + 位置，只重绘这几个字的小矩形
+              var k = sc - 1, fs = (info.fsz * sc).toFixed(1), key = fs + '|' + sf.toFixed(1);
+              if (el.__t !== key) {
+                el.__t = key;
+                var st = el.style;
+                st.fontSize = fs + 'px';
+                st.width = (info.w * sc).toFixed(1) + 'px';
+                st.height = (info.h * sc).toFixed(1) + 'px';
+                st.lineHeight = (info.h * sc).toFixed(1) + 'px';
+                st.left = (info.x + sf - info.w * k / 2).toFixed(1) + 'px';
+                st.top = (info.y - info.h * k * 0.72 - k * info.h * 0.3).toFixed(1) + 'px';
+                st.zIndex = String(Math.round(sc * 100));
+              }
+              used[i] = 1;
+            }
+          }
+          for (var kx in P.wv) {
+            if (!used[kx]) { if (P.wv[kx].parentNode) { P.wv[kx].parentNode.removeChild(P.wv[kx]); } delete P.wv[kx]; }
+          }
+          var hk = mn + ':' + mx;
+          if (hk !== P.hideKey) {
+            P.hideKey = hk;
+            setHidden(P, mn, mx);
+          }
         } catch (e) {}
       }
       function pacerBlock(id) {
         var el = sentEls(id)[0];
-        return el && el.closest ? el.closest('p,li,blockquote,dd,div') : null;
+        return el && el.closest ? el.closest('p,li,blockquote,dd') : null;
       }
-      function pacerActivate(id, lead) {
+      function pacerActivate(id, lead, noReveal) {
         var P = S.P, els = sentEls(id);
         if (!P || !els.length) { return false; }
         var prev = P.id ? pacerBlock(P.id) : null;
         P.waitNext = false;
         setCur(id);
-        P.id = id; P.idx = 0; P.nodes = []; P.text = ''; P.sc = null;
+        P.id = id; P.idx = 0; P.pos = 0; P.vpos = 0; P.nodes = []; P.text = ''; P.scTarget = null;
         pacerCollect(P);
         pacerPlan(P);
+        // 换段时多停一拍，像换气
         P.elapsed = lead && prev && prev !== pacerBlock(id) ? -300 : 0;
         pacerPaint(0);
-        reveal(sentRect(id));
+        if (!noReveal) { reveal(sentRect(id), 1800); }
+        pacerWave();
         return true;
       }
-      // 打字机式跟读：当前字一过屏幕中线下方，就只滚动「一行」的距离
+      // 打字机式跟读：当前行一到屏幕中线下方，就只滚动「一行」的距离
+      // （每次只露出一行，露出的区域落在已栅格化的范围内，不会整屏闪一下）
       function pacerFollow(P, idx) {
-        if (!P.nodes.length) { return; }
-        try {
-          var loc = pacerLoc(P, Math.min(idx, Math.max(0, P.text.length - 1)));
-          if (!loc) { return; }
-          var rg = document.createRange();
-          rg.setStart(loc.node, Math.min(loc.off, Math.max(0, loc.node.nodeValue.length - 1)));
-          rg.setEnd(loc.node, Math.min(loc.off + 1, loc.node.nodeValue.length));
-          var r = rg.getBoundingClientRect();
-          if (r.height < 1) { return; }
-          var vh = window.innerHeight || 600, cur = window.pageYOffset || 0;
-          var base = (P.sc != null && Math.abs(P.sc - cur) > 1) ? P.sc : cur;
-          var over = (r.top + cur - base) - vh * 0.46;
-          if (over > r.height * 0.6) { P.sc = base + over; scrollTo(P.sc); }
-        } catch (e) {}
+        if (!P.cache) { return; }
+        var info = null;
+        for (var q = idx; q < idx + 4 && q < P.text.length; q++) { if (P.cache[q]) { info = P.cache[q]; break; } }
+        if (!info) { return; }
+        var vh = window.innerHeight || 600, cur = window.pageYOffset || 0;
+        var base = (P.scTarget != null && Math.abs(P.scTarget - cur) > 1) ? P.scTarget : cur;
+        var over = (info.y - base) - vh * 0.46;
+        if (over > info.h * 0.6) { P.scTarget = base + over; scrollTo(P.scTarget, 1800); }
       }
       function pacerFrame(ts) {
         var P = S.P;
         if (!P || !P.playing) { if (P) { P.raf = 0; } return; }
+        // 按真实时间推进：掉帧 / 卡顿时进度不能跟着变慢
         var dt = P.last ? Math.min(ts - P.last, 600) : 0;
         P.last = ts;
         P.elapsed += dt;
         var idx = P.idx;
         while (idx < P.cum.length && P.cum[idx] <= P.elapsed) { idx++; }
         if (idx !== P.idx) { P.idx = idx; pacerPaint(idx); pacerFollow(P, idx); }
+        var cp = idx > 0 ? P.cum[idx - 1] : 0, cc = idx < P.cum.length ? P.cum[idx] : cp + 1;
+        P.pos = idx + Math.max(0, Math.min(1, (P.elapsed - cp) / Math.max(1, cc - cp)));
+        // 语速在不同字（汉字 / 标点 / 字母）之间是阶梯式变化的，直接用来画波浪会一顿一顿；
+        // 用一阶低通把波峰位置抹平，视觉上就是匀速前推，朗读进度（高亮已读）仍用精确值
+        P.vpos = P.vpos == null ? P.pos : P.vpos + (P.pos - P.vpos) * (1 - Math.exp(-dt / 60));
+        // 波浪每帧都画；吃力时（单次绘制 > 10ms）自动降到约 30fps
+        var gap = P.waveCost > 10 ? 32 : 0;
+        if (!P.lastWave || ts - P.lastWave >= gap) {
+          P.lastWave = ts;
+          var t0 = (window.performance && performance.now) ? performance.now() : 0;
+          pacerWave();
+          if (t0) { P.waveCost = (P.waveCost || 0) * 0.8 + (performance.now() - t0) * 0.2; }
+        }
         if (P.elapsed >= P.total) {
+          // 把超出的时间带到下一句，整体语速不因换句而变慢
           var carry = Math.max(0, Math.min(P.elapsed - P.total, 150));
           if (!pacerActivate(P.id + 1, true)) { P.waitNext = true; pacerSet(false); return; }
           P.elapsed += carry;
@@ -643,6 +879,8 @@ extension ReaderController {
         if (play && !P.id) { if (!pacerActivate(pacerStartId(), false)) { return; } }
         P.playing = !!play;
         P.last = 0;
+        pacerEnsure(P);
+        pacerWave();
         if (play && !P.raf) { P.raf = requestAnimationFrame(pacerFrame); }
         if (!play && P.raf) { cancelAnimationFrame(P.raf); P.raf = 0; }
         pacerUi();
@@ -674,7 +912,7 @@ extension ReaderController {
       }
       function pacerBuild(c) {
         var th = T[R.theme] || T.paper, ac = rgbOf(th[2]).join(',');
-        var P = S.P = { cpm: c.cpm, id: 0, idx: 0, nodes: [], text: '', cum: [], total: 0, elapsed: 0, playing: false, last: 0, raf: 0, ui: null, sc: null };
+        var P = S.P = { cpm: c.cpm, id: 0, idx: 0, pos: 0, cache: {}, wv: {}, box: null, nodes: [], text: '', cum: [], total: 0, elapsed: 0, playing: false, last: 0, raf: 0, ui: null, scTarget: null };
         var bar = document.createElement('div');
         bar.id = 'sf-pacer';
         bar.setAttribute('data-sf', 'ui');
@@ -702,7 +940,7 @@ extension ReaderController {
         document.body.appendChild(bar);
         P.ui = { bar: bar, play: play, lbl: lbl };
         pacerUi();
-        setTimeout(function () { if (S.P === P && !P.id) { pacerActivate(pacerStartId(), false); } }, 150);
+        setTimeout(function () { if (S.P === P && !P.id) { pacerActivate(pacerStartId(), false); } }, 200);
       }
 
       // ── 事件：滚动跟随 / 点击 / 方向键 ──
@@ -726,7 +964,7 @@ extension ReaderController {
             var sid = sentAtLine();
             if (sid) { setCur(sid); }
           }
-        }, 160);
+        }, c.mode === 'pacer' ? 320 : 160);
       }
       function onClick(e) {
         var c = S.cfg;
@@ -779,7 +1017,13 @@ extension ReaderController {
         document.addEventListener('click', onClick, true);
         document.addEventListener('keydown', onKey, true);
         var rt = 0;
+        // 读者自己接管滚动（滚轮 / 按下鼠标）：解除“程序在滚”的忽略期，领读随即对齐到阅读线上的那一句
+        window.addEventListener('wheel', function () { S.own = 0; }, { passive: true });
+        window.addEventListener('mousedown', function () { S.own = 0; }, true);
+        document.addEventListener('visibilitychange', function () { if (document.hidden && S.P) { pacerSet(false); } });
         window.addEventListener('resize', function () {
+          var P = S.P;
+          if (P) { P.cache = {}; P.cs = null; waveReset(P); pacerWave(); }
           if (!S.cfg || !S.cfg.line) { return; }
           clearTimeout(rt);
           rt = setTimeout(function () { S.key = ''; update(); }, 350);
