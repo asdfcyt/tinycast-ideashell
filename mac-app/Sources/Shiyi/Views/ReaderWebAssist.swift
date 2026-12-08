@@ -65,6 +65,14 @@ extension ReaderController {
       }
 
       // ── 样式 ──
+      // 选中文字时，WebKit 会把「行尾换行」的高亮一路填到选择根（默认是整个窗口）的边缘；
+      // 把正文容器设成选择根，高亮就只在正文栏内，不会溢到左右留白里
+      (function () {
+        if (document.getElementById('sy-selroot')) { return; }
+        var el = document.createElement('style'); el.id = 'sy-selroot';
+        el.textContent = 'html.sy-r .sy-root,html.sy-r #Main_Content_Val{position:relative}';
+        document.head.appendChild(el);
+      })();
       function ensureStyle(css) {
         var el = document.getElementById('sy-assist-style');
         if (!el) { el = document.createElement('style'); el.id = 'sy-assist-style'; document.head.appendChild(el); }
@@ -88,14 +96,31 @@ extension ReaderController {
         }
         if (c.mode === 'ruler') {
           var a1 = (1 - c.dim).toFixed(2);
-          var tint = dark ? 'rgba(255,255,255,.07)' : 'rgba(' + ac + ',.09)';
-          var tick = dark ? 'rgba(255,255,255,.16)' : 'rgba(0,0,0,.10)';
-          var tickM = dark ? 'rgba(255,255,255,.32)' : 'rgba(0,0,0,.20)';
+          // 与移动端一致：当前段落外围一张细边卡片（上下沿强调色细线、左右极淡、轻阴影），卡片顶部一排刻度；其余段落压暗
+          var cardBg = dark ? 'rgba(30,30,40,.5)' : 'rgba(255,255,255,.4)';
+          var bSide = dark ? 'rgba(255,255,255,.05)' : 'rgba(0,0,0,.04)';
+          var bAcc = dark ? 'rgba(99,102,241,.4)' : 'rgba(165,180,252,.6)';
+          var hi = dark ? 'rgba(255,255,255,.02)' : 'rgba(255,255,255,.8)';
+          var shIn = dark ? 'rgba(0,0,0,.4)' : 'rgba(0,0,0,.03)';
+          var sh = dark ? 'rgba(0,0,0,.3)' : 'rgba(0,0,0,.04)';
+          var tick = dark ? 'rgba(255,255,255,.15)' : 'rgba(0,0,0,.10)';
+          var tickM = dark ? 'rgba(255,255,255,.3)' : 'rgba(0,0,0,.20)';
           o.push(P + ' [data-sr]{transition:-webkit-text-fill-color .16s ease-out}');
-          o.push(P + ' [data-sr]:not([data-sr-active]){-webkit-text-fill-color:rgba(' + fg + ',' + a1 + ') !important}');
-          o.push(P + ' [data-sr][data-sr-active]{-webkit-text-fill-color:rgb(' + fg + ') !important;background-color:' + tint + ' !important;border-radius:6px;box-shadow:0 0 0 10px ' + tint + ',0 0 0 11px rgba(' + ac + ',.25) !important;'
-            + 'background-image:repeating-linear-gradient(to right,' + tick + ' 0,' + tick + ' 1px,transparent 1px,transparent 8px),repeating-linear-gradient(to right,' + tickM + ' 0,' + tickM + ' 1.5px,transparent 1.5px,transparent 40px) !important;'
-            + 'background-position:top left,top left !important;background-size:100% 4px,100% 8px !important;background-repeat:no-repeat,no-repeat !important}');
+          // 行级渐变 / 句读辅助的文字是渐变底色 + 透明填充，改文字填充色压不暗，只能给整块降不透明度
+          if (c.line || c.clause) {
+            o.push(P + ' [data-sr]{transition:opacity .16s ease-out}');
+            o.push(P + ' [data-sr]:not([data-sr-active]){opacity:' + a1 + '}');
+          } else {
+            o.push(P + ' [data-sr]:not([data-sr-active]){-webkit-text-fill-color:rgba(' + fg + ',' + a1 + ') !important}');
+          }
+          // isolation 造一个层叠上下文，让 z-index:-1 的卡片落在文字后面、页面底色前面
+          o.push(P + ' [data-sr][data-sr-active]{-webkit-text-fill-color:rgb(' + fg + ') !important;position:relative !important;isolation:isolate}');
+          o.push(P + ' [data-sr][data-sr-active]::before{content:"";position:absolute;top:-8px;bottom:-8px;left:calc(50% - 50vw + 6px);right:calc(50% - 50vw + 6px);background:' + cardBg + ';'
+            + 'border-top:1px solid ' + bAcc + ';border-bottom:1px solid ' + bAcc + ';border-left:1px solid ' + bSide + ';border-right:1px solid ' + bSide + ';border-radius:4px;'
+            + 'box-shadow:inset 0 1px 0 ' + hi + ',inset 0 -1px 0 ' + shIn + ',0 8px 16px ' + sh + ';pointer-events:none;z-index:-1}');
+          o.push(P + ' [data-sr][data-sr-active]::after{content:"";position:absolute;top:-8px;bottom:-8px;left:calc(50% - 50vw + 6px);right:calc(50% - 50vw + 6px);border-radius:4px;pointer-events:none;z-index:-1;opacity:.8;'
+            + 'background-image:repeating-linear-gradient(to right,' + tick + ' 0,' + tick + ' 1px,transparent 1px,transparent 8px),repeating-linear-gradient(to right,' + tickM + ' 0,' + tickM + ' 1.5px,transparent 1.5px,transparent 40px);'
+            + 'background-position:top left,top left;background-size:100% 4px,100% 8px;background-repeat:no-repeat,no-repeat}');
         }
         if (c.clause) {
           var weak = Math.max(0.2, 0.65 - I * 0.45).toFixed(2), scale = (1.12 + I * 0.12).toFixed(2);
@@ -117,11 +142,11 @@ extension ReaderController {
 
       // ── 块（段落）──
       function blocks() {
-        var list = S.root.querySelectorAll('p,li,blockquote,dd,div'), out = [];
+        var list = S.root.querySelectorAll('p,li,blockquote,dd,div,h1,h2,h3,h4,h5,h6'), out = [];
         for (var i = 0; i < list.length; i++) {
           var el = list[i];
           if (el.querySelector(NEST)) { continue; }
-          if (el.closest('h1,h2,h3,h4,h5,h6,pre,figure,nav,[data-sf="ui"],.sy-tr,.sy-ai')) { continue; }
+          if (el.closest('pre,figure,nav,[data-sf="ui"],.sy-tr,.sy-ai')) { continue; }
           if (!(el.textContent || '').trim()) { continue; }
           if (el.querySelector('a[href^="shiyi-book"]')) { continue; }
           out.push(el);

@@ -153,7 +153,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
         lineGuide = ud.bool(forKey: "reader.lineGuide")
         clauseAid = ud.bool(forKey: "reader.clauseAid")
         assistStrength = ud.object(forKey: "reader.assistStrength") as? Double ?? 50
-        rulerDim = ud.object(forKey: "reader.rulerDim") as? Double ?? 0.3
+        rulerDim = ud.object(forKey: "reader.rulerDim") as? Double ?? 0.45
         lineFade = ud.object(forKey: "reader.lineFade") as? Double ?? 70
         lineTheme = ud.string(forKey: "reader.lineTheme") ?? "classic"
         sentenceMove = ud.string(forKey: "reader.sentenceMove") ?? "scroll"
