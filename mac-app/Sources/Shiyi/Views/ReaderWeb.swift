@@ -224,6 +224,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     func open(_ u: URL, generic: Bool = false) {
         beginPosition(u.absoluteString)
         bookLink = nil
+        bookNote = nil
         self.generic = generic
         url = u
         root = nil
@@ -236,6 +237,7 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     func openHTML(_ html: String, base: URL) {
         beginPosition(base.absoluteString)
         bookLink = nil
+        bookNote = nil
         generic = true
         url = base
         root = nil
@@ -247,6 +249,8 @@ final class ReaderController: NSObject, ObservableObject, WKNavigationDelegate, 
     /// 书架里的一章（本机文件）：`readRoot` 是整本书的目录（网页只允许读这里）；`key` 是阅读位置 / 划线 / 译文用的键；
     /// 章节里点了链接（含上一章 / 下一章）交给 `link` 处理，返回 true 表示已处理
     var bookLink: ((URL) -> Bool)?
+    /// 点了别的章节文件里的脚注：按地址取出注释文字，在页面里弹出浮框（nil = 取不到，改成跳转）
+    var bookNote: ((URL) async -> String?)?
 
     func openFile(_ u: URL, readRoot: URL, key: String, link: @escaping (URL) -> Bool) {
         beginPosition(key)

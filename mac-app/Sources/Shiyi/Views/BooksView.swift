@@ -9,7 +9,7 @@ enum BookDrop {
         let p = NSOpenPanel()
         p.allowsMultipleSelection = true
         p.canChooseDirectories = false
-        p.allowedContentTypes = [UTType(filenameExtension: "epub"), .pdf, .plainText].compactMap { $0 }
+        p.allowedContentTypes = [UTType(filenameExtension: "epub"), UTType(filenameExtension: "mobi"), UTType(filenameExtension: "azw3"), UTType(filenameExtension: "azw"), UTType(filenameExtension: "prc"), .pdf, .plainText].compactMap { $0 }
         guard p.runModal() == .OK else { return }
         let urls = p.urls
         Task { await store.importFiles(urls) }
@@ -83,7 +83,7 @@ struct BooksSidebar: View {
                 Spacer(minLength: 0)
                 if store.importing { ProgressView().controlSize(.small) }
                 Button { BookDrop.pick(store) } label: { Image(systemName: "plus") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).help("添加书籍（EPUB / PDF / TXT，也可以直接拖进来）")
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("添加书籍（EPUB / MOBI / AZW3 / PDF / TXT，也可以直接拖进来）")
             }
             .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10)
             if store.books.isEmpty {

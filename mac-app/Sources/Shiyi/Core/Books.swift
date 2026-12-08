@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import WebKit
 
 /*
- * 书架：EPUB / PDF / TXT。
+ * 书架：EPUB / MOBI（AZW3、PRC）/ PDF / TXT。
  * 不引入任何第三方库：EPUB 用系统的 ditto 解压 + Foundation 的 XMLParser 读目录；
  * 章节一章一页交给信息页现成的阅读器（ReaderController 的 WKWebView）排版，
  * 所以字体、字号、主题、划线、翻译、AI 助手、阅读进度、阅读计时都和读文章完全一样。
@@ -28,7 +28,7 @@ struct BookItem: Codable, Identifiable, Hashable {
     var id: String
     var title: String
     var author: String
-    /// epub / pdf / txt
+    /// epub / mobi / pdf / txt
     var format: String
     var addedMs: Int64
     var openedMs: Int64 = 0
@@ -67,6 +67,7 @@ enum BookImporter {
         do {
             switch src.pathExtension.lowercased() {
             case "epub": return try buildEPUB(src: src, dir: dir, id: id)
+            case "mobi", "azw", "azw3", "prc": return try buildMOBI(src: src, dir: dir, id: id)
             case "pdf": return try buildPDF(src: src, dir: dir, id: id)
             case "txt": return try buildTXT(src: src, dir: dir, id: id)
             default: throw BookError("不支持这种格式")
@@ -173,6 +174,36 @@ enum BookImporter {
         if t.contains("html") { return true }
         let h = it.href.lowercased()
         return t.isEmpty && (h.hasSuffix(".xhtml") || h.hasSuffix(".html") || h.hasSuffix(".htm"))
+    }
+
+    // MARK: MOBI / AZW / AZW3 / PRC（Kindle 格式）：解出章节和图片后，和 EPUB 走同一条路
+
+    private static func buildMOBI(src: URL, dir: URL, id: String) throws -> BookItem {
+        let fm = FileManager.default
+        let data = try Data(contentsOf: src, options: .mappedIfSafe)
+        let book: MobiBook
+        do { book = try MobiReader.read(data) } catch { throw BookError(error.localizedDescription) }
+        let x = dir.appendingPathComponent("x", isDirectory: true)
+        try fm.createDirectory(at: x.appendingPathComponent("images", isDirectory: true), withIntermediateDirectories: true)
+        var spine: [String] = []
+        for (i, p) in book.parts.enumerated() {
+            let name = String(format: "p%04d.xhtml", i + 1)
+            try p.write(to: x.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            spine.append(name)
+        }
+        guard !spine.isEmpty else { throw BookError("这本书里没有可读的章节") }
+        for im in book.images { try? im.data.write(to: x.appendingPathComponent(im.name)) }
+        var toc = book.toc.compactMap { t -> BookTocEntry? in
+            guard t.part >= 0, t.part < spine.count else { return nil }
+            return BookTocEntry(id: 0, title: t.title, level: t.level, spine: t.part, frag: (t.frag?.isEmpty ?? true) ? nil : t.frag, page: nil)
+        }
+        if toc.isEmpty { toc = spine.indices.map { BookTocEntry(id: 0, title: "第 \($0 + 1) 部分", level: 0, spine: $0, frag: nil, page: nil) } }
+        for i in toc.indices { toc[i].id = i }
+        var hasCover = false
+        if let c = book.cover { hasCover = saveCover(data: c, to: dir.appendingPathComponent("cover.jpg")) }
+        let title = book.title.isEmpty ? src.deletingPathExtension().lastPathComponent : book.title
+        return BookItem(id: id, title: title, author: book.author, format: "mobi", addedMs: now(),
+                        spine: spine, toc: toc, pages: 0, lastIndex: 0, hasCover: hasCover)
     }
 
     // MARK: PDF
@@ -315,6 +346,47 @@ enum BookImporter {
         let fd = dirParts(fileRel), pd = dirParts(pageRel)
         if fd != pd { s = rebase(s, from: fd, to: pd) }
         return s
+    }
+
+    /// 脚注浮框：从章节原文件里取出锚点 `id` 对应的注释文字（目标在别的章节文件里时用）
+    static func footnote(raw: URL, id: String) -> String? {
+        guard let data = try? Data(contentsOf: raw), !id.isEmpty else { return nil }
+        let s = decode(data)
+        let e = NSRegularExpression.escapedPattern(for: id)
+        guard let re = try? NSRegularExpression(pattern: #"<([A-Za-z][A-Za-z0-9]*)\b[^<>]*?\b(?:id|name)\s*=\s*["']"# + e + #"["'][^<>]*>"#),
+              let m = re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) else { return nil }
+        let ns = s as NSString
+        let tag = ns.substring(with: m.range(at: 1)).lowercased()
+        let after = m.range.location + m.range.length
+        let tail = ns.substring(from: after) as NSString
+        var end = tail.length
+        let blocks: Set<String> = ["p", "li", "dd", "aside", "div", "blockquote", "td", "section"]
+        let stop = blocks.contains(tag)
+            ? "</" + tag + ">"
+            : #"</(?:p|li|dd|aside|div|blockquote|td|section)>|<(?:a|p|li|div)\b[^<>]*\b(?:id|name)\s*="#
+        let sr = tail.range(of: stop, options: [.regularExpression, .caseInsensitive])
+        if sr.location != NSNotFound { end = sr.location }
+        var chunk = tail.substring(to: min(end, 6000))
+        // 目标只是个空锚点、后面紧跟着块结束：往上取整块
+        var text = plainText(chunk)
+        if text.count < 2 {
+            let head = ns.substring(to: m.range.location) as NSString
+            let open = head.range(of: #"<(?:p|li|dd|aside|div|blockquote|td)\b[^<>]*>(?:(?!<(?:p|li|dd|aside|div|blockquote|td)\b)[\s\S])*$"#, options: [.regularExpression, .caseInsensitive])
+            if open.location != NSNotFound {
+                chunk = head.substring(from: open.location) + chunk
+                text = plainText(chunk)
+            }
+        }
+        guard text.count >= 1 else { return nil }
+        return text.count > 700 ? String(text.prefix(700)) + "…" : text
+    }
+
+    private static func plainText(_ html: String) -> String {
+        var t = replace(html, #"<br\s*/?>|</p>|</li>|</div>"#, "\n")
+        t = replace(t, #"<[^>]*>"#, "")
+        for (a, b) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"), ("&amp;", "&")] { t = t.replacingOccurrences(of: a, with: b) }
+        for c in ["\u{21a9}", "\u{21b5}", "\u{2191}", "\u{23ce}", "\u{fe0e}", "\u{fe0f}"] { t = t.replacingOccurrences(of: c, with: "") }
+        return t.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private static func dirParts(_ rel: String) -> [String] {
@@ -674,9 +746,9 @@ final class BookStore: ObservableObject {
     // MARK: 导入
 
     func importFiles(_ urls: [URL]) async {
-        let ok = urls.filter { ["epub", "pdf", "txt"].contains($0.pathExtension.lowercased()) }
+        let ok = urls.filter { ["epub", "mobi", "azw", "azw3", "prc", "pdf", "txt"].contains($0.pathExtension.lowercased()) }
         guard !ok.isEmpty else {
-            AppModel.current?.showNotice("书架支持 EPUB、PDF、TXT")
+            AppModel.current?.showNotice("书架支持 EPUB、MOBI（AZW3）、PDF、TXT")
             return
         }
         importing = true
@@ -796,6 +868,7 @@ final class BookStore: ObservableObject {
         reader.openFile(load, readRoot: root(b), key: page.absoluteString) { [weak self] url in
             self?.handleLink(url) ?? true
         }
+        reader.bookNote = { [weak self] u in await self?.footnote(u) }
         nav.webShown = true
         ReadingLog.shared.begin(title: "\(b.title) · \(chTitle)", link: page.absoluteString, source: "书架")
     }
@@ -844,6 +917,17 @@ final class BookStore: ObservableObject {
         index = p
         books[k].lastIndex = p
         scheduleSave()
+    }
+
+    /// 脚注浮框：点的注释标记指向别的章节文件时，从原文件里取出注释文字
+    func footnote(_ url: URL) async -> String? {
+        guard let b = current, b.format != "pdf", url.isFileURL, let id = url.fragment.flatMap({ $0.removingPercentEncoding ?? $0 }), !id.isEmpty else { return nil }
+        var path = url.path.precomposedStringWithCanonicalMapping
+        let r = root(b).path.precomposedStringWithCanonicalMapping + "/"
+        guard path.hasPrefix(r) else { return nil }
+        if path.hasSuffix(".sy.html") { path.removeLast(8) }
+        let raw = URL(fileURLWithPath: root(b).path + "/" + String(path.dropFirst(r.count)))
+        return await Task.detached(priority: .userInitiated) { BookImporter.footnote(raw: raw, id: id) }.value
     }
 
     /// 章节页里的链接：true = 已处理（取消网页自己的跳转）

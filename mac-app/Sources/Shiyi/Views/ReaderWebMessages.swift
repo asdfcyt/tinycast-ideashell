@@ -25,6 +25,16 @@ extension ReaderController {
             if selectionRect != r { selectionRect = r }
             return
         }
+        if let ref = d["fnRef"] as? String {
+            let n = (d["fnId"] as? Int) ?? 0
+            guard let u = URL(string: ref), let f = bookNote else { webView.evaluateJavaScript("window.__syFn&&window.__syFn.reply(\(n),null)", completionHandler: nil); return }
+            Task { [weak self] in
+                let t = await f(u)
+                let arg = t.flatMap { try? JSONSerialization.data(withJSONObject: [$0]) }.flatMap { String(data: $0, encoding: .utf8) } ?? "[null]"
+                self?.webView.evaluateJavaScript("window.__syFn&&window.__syFn.reply(\(n),\(arg)[0])", completionHandler: nil)
+            }
+            return
+        }
         if d["sumClose"] != nil { removeSummary(); return }
         if let c = d["pacerSpeed"] as? Double { if pacerCPM != c { pacerCPM = c }; return }
         if d["assistExit"] != nil { assistMode = "off"; return }

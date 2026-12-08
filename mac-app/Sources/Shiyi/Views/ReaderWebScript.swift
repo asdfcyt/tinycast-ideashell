@@ -10,6 +10,7 @@ extension ReaderController {
         ucc.removeAllUserScripts()
         ucc.addUserScript(WKUserScript(source: Self.script(settings: settingsJSON), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         ucc.addUserScript(WKUserScript(source: Self.assistScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        ucc.addUserScript(WKUserScript(source: Self.footnoteScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     }
 
     var settingsJSON: String {
@@ -164,6 +165,12 @@ extension ReaderController {
               A + ' h3,' + A + ' h4{font-size:' + (R.size * 1.12) + 'px !important}',
               A + ' h5,' + A + ' h6{font-size:' + (R.size * 1.04) + 'px !important}',
               txt + '{font-family:' + ff + ' !important;font-size:' + R.size + 'px !important;line-height:' + R.leading + ' !important;text-align:' + (R.justify ? 'justify' : 'left') + ';text-justify:inter-character;text-wrap:pretty}',
+              // 正文容器自己先定好字体字号行高；段落以外的文字容器（div / span / font / center 这类，转换出来的电子书里很常见）一律继承，
+              // 不然这些地方的字会各用各的字体字号。阅读辅助的标记 span（data-sf）自己有字号，不能继承
+              A + '{font-family:' + ff + ' !important;font-size:' + R.size + 'px !important;line-height:' + R.leading + ' !important}',
+              ['div', 'span', 'font', 'center', 'section', 'article', 'a', 'b', 'i', 'em', 'strong', 'u', 'ins', 'del', 'cite', 'dfn', 'mark', 'ruby', 'label', 'ul', 'ol', 'dl', 'table', 'tbody', 'thead', 'tr']
+                .map(function (t) { return A + ' ' + t + ':not([data-sf]):not(.sy-ai):not(.sy-ai *)'; }).join(',') +
+                '{font-family:inherit !important;font-size:inherit !important;line-height:inherit !important}',
               A + ' p{margin:0 0 .95em !important}',
               A + ' a{color:' + ac + ' !important;text-decoration:none !important}',
               A + ' pre,' + A + ' code{font-family:ui-monospace,Menlo,monospace !important;font-size:' + (R.size * 0.82) + 'px !important;line-height:1.6 !important;background:rgba(127,127,127,.14) !important;border-radius:5px}',
